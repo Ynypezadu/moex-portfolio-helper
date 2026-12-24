@@ -1,0 +1,41 @@
+# Каноничный nginx перед uvicorn (loopback :8000).
+# Скопировать в /etc/nginx/sites-available/ и включить symlink.
+# TLS: certbot --nginx -d your.example (или самоподписанный для IP).
+
+upstream autemn_app {
+    server 127.0.0.1:8000;
+    keepalive 8;
+}
+
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    # ACME / редирект на HTTPS — по месту установки.
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name _;
+
+    # ssl_certificate / etc/letsencrypt/live/.../fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/.../privkey.pem;
+
+    client_max_body_size 32m;
+
+    location / {
+        proxy_pass http://autemn_app;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout 120s;
+    }
+}

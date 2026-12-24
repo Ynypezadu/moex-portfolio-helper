@@ -1,0 +1,2910 @@
+<!DOCTYPE html>
+<html lang="ru" class="desk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6f7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101416">
+  <title>{{ request.app.title }}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    /* Одна спокойная тёмно-синяя тема: глубокий градиент, приглушённые цвета, статусы всегда со значком и подписью */
+    :root {
+      color-scheme: dark;
+      --bg-top: #0F1D35;
+      --bg-mid: #0B1527;
+      --bg-low: #08101F;
+      --surface: rgba(21, 35, 59, .78);
+      --surface-2: #1A2B47;
+      --surface-3: #233757;
+      --ink: #E6ECF5;
+      --ink-2: #BAC8DD;
+      --muted: #9EB0CA;
+      --hairline: rgba(148, 172, 212, .18);
+      --axis: #34476A;
+      --accent: #8DB3E6;
+      --btn: #2E5689;
+      --btn-hover: #376399;
+      --on-btn: #F1F5FB;
+      /* Данные */
+      --s-stock: #6F9FDB;
+      --s-bond: #C9A26B;
+      --s-other: #8DA2BF;
+      --s-coupon: #5DB892;
+      --s-amort: #D3A957;
+      /* Статусы */
+      --good-ink: #86D3AE;  --good-soft: rgba(84, 182, 136, .14);  --good: #4FAE84;
+      --warn-ink: #E6C67C;  --warn-soft: rgba(224, 186, 98, .13);  --warn: #D2A64C;
+      --crit-ink: #F0A3A3;  --crit-soft: rgba(226, 108, 108, .14); --crit: #D46767;
+      --stale: #7B3139; --stale-hover: #8B3841;
+      --weekend: rgba(122, 143, 190, .07);
+      --radius: 16px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; background: var(--bg-low); }
+    body {
+      margin: 0; min-height: 100vh; color: var(--ink);
+      background:
+        radial-gradient(1100px 520px at 12% -8%, rgba(70, 110, 175, .20), transparent 62%),
+        radial-gradient(900px 480px at 100% 0%, rgba(45, 80, 140, .12), transparent 60%),
+        linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 38%, var(--bg-low) 100%);
+      background-attachment: fixed;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      font-size: 14px; line-height: 1.48; -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+    }
+    h1, h2, h3, p { margin: 0; }
+    button, input { font: inherit; color: inherit; }
+    a { color: var(--accent); }
+    .num { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 14px 24px 48px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+    .table-wrap, .bond-list, .trades-scroll, .journal-text {
+      scrollbar-width: thin; scrollbar-color: #2A3E63 transparent;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2A3E63; border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+    ::-webkit-scrollbar-thumb:hover { background: #3A5280; background-clip: content-box; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+    /* Шапка */
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 2px 2px 4px; }
+    .brand { font-size: 13px; font-weight: 600; letter-spacing: .14em; color: var(--muted); margin-bottom: 4px; }
+    .topbar-meta { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--ink-2); }
+    .topbar-meta span { display: inline-flex; align-items: center; gap: 9px; }
+    .status-line { font-size: 16px; font-weight: 600; color: var(--ink); }
+    .status-problem { font-weight: 600; }
+    .task-failures summary { cursor: pointer; }
+    .task-failures ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; font-weight: 400; }
+    .status-problem.warn { color: var(--warn-ink); }
+    .status-problem.bad { color: var(--crit-ink); }
+    .dot-live { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 4px var(--good-soft); }
+    .dot-live.warn { background: var(--warn); box-shadow: 0 0 0 4px var(--warn-soft); }
+    .dot-live.bad { background: var(--crit); box-shadow: 0 0 0 4px var(--crit-soft); }
+    .regime-line { font-weight: 600; }
+    .regime-line.bull { color: var(--good-ink); }
+    .regime-line.bear { color: var(--crit-ink); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; }
+
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 10px;
+      padding: 8px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background .2s ease; white-space: nowrap; }
+    .btn-sm { padding: 6px 11px; font-size: 12.5px; border-radius: 9px; }
+    .btn:focus-visible, .icon-btn:focus-visible, .chip:focus-visible, .btn-decision:focus-visible, .cal-nav:focus-visible, .cal-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-primary { background: var(--btn); color: var(--on-btn); }
+    .btn-primary:hover { background: var(--btn-hover); }
+    .btn-primary.is-stale { background: var(--stale); }
+    .btn-primary.is-stale:hover { background: var(--stale-hover); }
+    .btn-primary[disabled] { opacity: .7; cursor: progress; }
+    .btn-quiet { background: var(--surface-2); color: var(--ink); }
+    .btn-quiet:hover { background: var(--surface-3); }
+    .icon-btn { width: 40px; height: 40px; border-radius: 11px; border: 1px solid var(--hairline); background: var(--surface);
+      display: inline-grid; place-items: center; cursor: pointer; color: var(--ink-2); flex: none; }
+    .icon-btn:hover { background: var(--surface-2); }
+    .icon-btn svg { width: 18px; height: 18px; }
+
+    .text-dialog { width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 32px); border: 1px solid var(--hairline); border-radius: var(--radius);
+      background: #111E33; color: var(--ink); padding: 20px; }
+    .text-dialog::backdrop { background: rgba(3, 8, 18, .6); }
+    .journal-text { white-space: pre-wrap; font-size: 14px; line-height: 1.6; max-height: calc(100vh - 180px); overflow-y: auto; margin-top: 10px; color: var(--ink-2); }
+    .thesis-book { white-space: normal; }
+    .thesis-book h3 { font-size: 15px; color: var(--ink); margin: 16px 0 4px; }
+    .thesis-book .thesis-model { color: var(--muted); font-size: 13px; margin-top: 10px; }
+    .thesis-book .thesis { border-left: 2px solid var(--good); padding: 6px 0 6px 10px; margin: 8px 0; }
+    .thesis-book .thesis.is-cut { border-left-color: var(--axis); opacity: .75; }
+    .thesis-book .thesis b { color: var(--ink); }
+    .thesis-book .thesis-risk { font-size: 13px; color: var(--warn-ink); }
+    .thesis-book .review-fact { border-left: 2px solid var(--axis); padding: 5px 0 5px 10px; margin: 6px 0; }
+    .thesis-book .review-fact.is-port { border-left-color: var(--accent); }
+    .thesis-book .review-archive { margin-top: 14px; border-top: 1px solid var(--hairline); padding-top: 10px; }
+    .thesis-book .review-archive > summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; }
+    .benefit-book { white-space: normal; padding-right: 8px; }
+    .benefit-book h3 { font-size: 15px; color: var(--ink); margin: 18px 0 4px; }
+    .benefit-book .b-total { font-size: 16px; color: var(--ink); margin: 6px 0; }
+    .benefit-book .b-row { border-left: 2px solid var(--axis); padding: 6px 0 6px 10px; margin: 8px 0; }
+    .benefit-book .b-row.is-plus { border-left-color: var(--good); }
+    .benefit-book .b-row.is-minus { border-left-color: var(--crit); }
+    .benefit-book .b-row b { color: var(--ink); }
+    .benefit-book .plus { color: var(--good-ink); }
+    .benefit-book .minus { color: var(--crit-ink); }
+    .benefit-book .b-note { font-size: 13px; color: var(--muted); }
+    .benefit-book details { margin-top: 4px; font-size: 13px; }
+    .benefit-book summary { cursor: pointer; color: var(--accent); }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: .45; }
+    }
+    @keyframes progress-shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(200%); }
+    }
+    .toast { font-size: 14px; color: var(--ink-2); margin: 0; }
+    .toast:empty { display: none; }
+    .toast.loading { animation: pulse 1.8s ease-in-out infinite; }
+    .toast.error { color: var(--crit-ink); }
+    .toast.ok { color: var(--good-ink); }
+    .toast.warning { color: var(--warn-ink); }
+    .recalc-notice { margin-bottom: 12px; }
+    .recalc-notice[hidden] { display: none; }
+    .recalc-notice .btn { margin-top: 6px; }
+    .recalc-stale { opacity: .65; }
+    .action-confirmation { color: var(--good-ink); margin: 4px 0; font-size: 12px; }
+    .upload-progress { height: 4px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+    .upload-progress[hidden] { display: none; }
+    .upload-progress-bar { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--good)); transition: width .6s ease; position: relative; overflow: hidden; }
+    .upload-progress.is-active .upload-progress-bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .35), transparent); animation: progress-shimmer 1.4s ease-in-out infinite; }
+    .banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px;
+      background: var(--warn-soft); color: var(--warn-ink); font-size: 14px; }
+    .banner code { background: rgba(0, 0, 0, .25); padding: 1px 6px; border-radius: 6px; }
+
+    /* Лист, не коробка: секции лежат на фоне, их делит воздух и волосок */
+    .card { background: transparent; border: 0; border-radius: 0; border-top: 1px solid var(--hairline);
+      padding: 16px 0 4px; min-width: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
+    .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; flex-wrap: wrap; }
+    .section-title { font-size: 15px; font-weight: 600; letter-spacing: -.005em; display: flex; align-items: center; gap: 8px; }
+    .section-sub { font-size: 13.5px; color: var(--ink-2); margin-top: 3px; line-height: 1.48; }
+    .section-sub.muted { color: var(--muted); }
+    .count { font-size: 11px; font-weight: 600; color: var(--ink-2); background: var(--surface-3); border-radius: 999px; padding: 1px 8px; }
+    .count.hot { background: var(--crit-soft); color: var(--crit-ink); }
+    .eyebrow { font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: .04em; }
+
+    /* Сводка: «Целевой портфель» слева | «Всего на счёте» по центру | «Календарь» справа с тонкими разделителями */
+    .overview {
+      display: grid;
+      grid-template-columns: 236px minmax(300px, 1fr) minmax(320px, 376px);
+      grid-template-areas: "target hero cal";
+      gap: 0;
+      align-items: stretch;
+      border-top: 1px solid var(--hairline);
+      padding-top: 14px;
+    }
+    .overview.is-no-target {
+      grid-template-columns: minmax(300px, 1.15fr) minmax(320px, 390px);
+      grid-template-areas: "hero cal";
+    }
+    .overview > .card { min-width: 0; }
+    .overview > .card.hero {
+      grid-area: hero;
+      display: flex; flex-direction: column; justify-content: space-between;
+      gap: 12px; padding: 0 22px; border-top: 0;
+    }
+    .overview.is-no-target > .card.hero { padding-left: 0; }
+    .hero-upper { display: flex; flex-direction: column; justify-content: flex-start; gap: 10px; min-width: 0; }
+    .overview .accounts-strip { margin-top: auto; padding-top: 9px; border-top: 1px solid var(--hairline); }
+    .hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; }
+    .hero-main { min-width: 0; flex: 1 1 190px; }
+    .hero-mini { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 0; padding: 0; border: 0; flex: 0 1 auto; }
+    .mini-card { padding: 0 0 0 14px; border: 0; border-left: 1px solid var(--hairline); border-radius: 0; background: transparent; min-width: 118px; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
+    .mini-card .eyebrow { font-size: 14px; font-weight: 600; letter-spacing: -.005em; color: var(--ink); line-height: 1.2; }
+    .mini-value { font-size: 15px; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; margin: 0; }
+    .mini-value small { font-size: .72em; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+    .mini-sub { font-size: 12px; font-weight: 500; color: var(--muted); }
+    .mini-sub.up { color: var(--good-ink); }
+    .mini-sub.down { color: var(--crit-ink); }
+    .accounts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 28px; align-items: start; border-top: 1px solid var(--hairline); padding-top: 16px; }
+    .accounts-grid > .card { border-top: 0; padding-top: 0; }
+    .accounts-grid > .card + .card { border-left: 1px solid var(--hairline); padding-left: 22px; }
+    .accounts-grid.single-col > .card + .card { border-left: 0; padding-left: 0; border-top: 0; padding-top: 0; }
+    .accounts-grid > .card:only-child { grid-column: 1 / -1; }  /* без ИИС-3 блок не должен занимать половину */
+    .accounts-grid.single-col { grid-template-columns: minmax(0, 1fr); }  /* фильтр по счёту скрыл колонку */
+    .accounts-blocked { margin: 0 0 8px; }
+    .account-col { display: flex; flex-direction: column; gap: 6px; }
+    .account-body { display: flex; flex-direction: column; }
+    .account-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .account-group-title { font-size: 13.5px; font-weight: 600; color: var(--ink); margin: 0 0 2px; letter-spacing: 0.01em; }
+    .account-group .section-sub { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.48; }
+    .account-group .section-sub.muted { color: var(--muted); }
+    .rotation-note { margin-top: 2px; }
+    .rotation-note > summary { cursor: pointer; font-size: 13px; color: var(--muted); list-style: none; }
+    .rotation-note > summary::-webkit-details-marker { display: none; }
+    .rotation-note[open] > summary { margin-bottom: 4px; }
+    @media (max-width: 760px) {
+      .accounts-grid { grid-template-columns: minmax(0, 1fr); }
+      .accounts-grid > .card + .card { border-left: 0; padding-left: 0; border-top: 1px solid var(--hairline); padding-top: 16px; }
+    }
+    .overview > .card:not(.hero) { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; border-top: 0; padding-top: 0; }
+    .hero-upper .alloc-legend { gap: 4px 14px; margin-top: 2px; font-size: 13px; }
+    #target-portfolio {
+      grid-area: target;
+      width: 100%; height: 100%; min-height: 0;
+      align-self: stretch; justify-self: stretch;
+      padding: 0 20px 0 0;
+      border-top: 0;
+      border-right: 1px solid var(--hairline);
+      background: transparent;
+      box-shadow: none;
+      clip-path: none;
+      display: flex; flex-direction: column;
+    }
+    .hero-value { font-size: 30px; font-weight: 600; letter-spacing: -.025em; line-height: 1.05; margin-top: 1px; }
+    .hero-value small { font-size: .5em; font-weight: 500; color: var(--muted); margin-left: 4px; letter-spacing: 0; }
+    @media (max-width: 1059px) and (min-width: 681px) {
+      .overview {
+        grid-template-columns: 224px minmax(0, 1fr);
+        grid-template-areas:
+          "target hero"
+          "cal    cal";
+      }
+      .overview.is-no-target {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas:
+          "hero"
+          "cal";
+      }
+      #target-portfolio { padding: 0 18px 0 0; }
+      .overview > .card.hero { padding: 0 0 0 18px; }
+    }
+    .alloc-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--ink-2); }
+    .alloc-legend b { color: var(--ink); font-weight: 600; }
+    .key { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+    .swatch { width: 8px; height: 8px; border-radius: 3px; flex: none; }
+    .tile-foot { font-size: 12px; color: var(--ink-2); }
+    .delta { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+    .delta.up { color: var(--good-ink); }
+    .delta.down { color: var(--crit-ink); }
+
+    /* Требует внимания и идеи */
+    .boards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .board-list.cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .board-list.cols > .idea:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    .board-list.cols .empty { grid-column: 1 / -1; }
+    @media (min-width: 1200px) {
+      .boards { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+      .board-list.cols { grid-template-columns: minmax(0, 1fr); }
+      .boards > .card:only-child { grid-column: 1 / -1; }
+      .boards > .card:only-child .board-list.cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .card.slim { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 10px 16px; }
+    .card.slim .section-title { margin: 0; }
+    .slim-text { font-size: 13px; color: var(--muted); }
+    .card.attention.has-alerts { border-top-color: rgba(212, 103, 103, .55); background: transparent; }
+    .board-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .idea { background: transparent; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; padding: 12px 0 12px 14px; display: grid; gap: 6px;
+      position: relative; min-width: 0; overflow-wrap: anywhere; transition: opacity .25s ease; }
+    .board-list > .idea:first-child { border-top: 0; padding-top: 2px; }
+    .idea::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0; background: var(--idea-color, var(--axis)); }
+    .idea.is-buy { --idea-color: var(--good); }
+    .idea.is-sell { --idea-color: var(--crit); }
+    .idea.is-info { --idea-color: var(--warn); }
+    .attention .idea.is-sell { border-top-color: rgba(212, 103, 103, .28); }
+    .idea.fade-out { opacity: .35; pointer-events: none; }
+    .idea-head { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+    .action { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .is-buy .action { background: var(--good-soft); color: var(--good-ink); }
+    .is-sell .action { background: var(--crit-soft); color: var(--crit-ink); }
+    .is-info .action { background: var(--warn-soft); color: var(--warn-ink); }
+    .idea-title { font-size: 14px; font-weight: 600; line-height: 1.3; }
+    .idea-isin { font-size: 12.5px; color: var(--muted); letter-spacing: .015em; }
+    .kind { font-size: 11.5px; color: var(--muted); margin-left: auto; }
+    .idea-reason { font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+    .idea-safety { font-size: 14px; color: var(--ink); line-height: 1.6; white-space: pre-line; font-weight: 600; margin: 4px 0 0; }
+    .evidence { font-size: 13px; color: var(--ink-2); background: rgba(255, 255, 255, .035); border-radius: 8px; padding: 6px 9px; }
+    .idea-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+    .facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; font-size: 13px; }
+    .facts i { font-style: normal; color: var(--muted); }
+    .verdict { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 6px; }
+    .verdict.ok { background: var(--good-soft); color: var(--good-ink); }
+    .verdict.bad { background: var(--crit-soft); color: var(--crit-ink); }
+    .verdict.wait { background: rgba(255, 255, 255, .05); color: var(--ink-2); }
+    .idea-actions { display: flex; gap: 8px; margin-left: auto; }
+    .btn-decision { border: 0; border-radius: 9px; padding: 7px 13px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .15s ease; }
+    .btn-accept { background: var(--good-soft); color: var(--good-ink); }
+    .btn-accept:hover { background: rgba(84, 182, 136, .22); }
+    .btn-reject { background: var(--surface-2); color: var(--ink-2); }
+    .btn-reject:hover { background: var(--surface-3); }
+    .btn-decision[disabled] { opacity: .5; cursor: progress; }
+    .size-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; color: var(--muted); }
+    .size-input { width: 96px; padding: 6px 9px; font-size: 14px; color: var(--ink); background: rgba(5, 12, 25, .55);
+      border: 1px solid var(--axis); border-radius: 8px; }
+    .size-input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+    .size-input[disabled] { opacity: .55; }
+    .empty { border: 0; border-radius: 0; padding: 8px 0; text-align: left; color: var(--muted); font-size: 14px; }
+
+    /* Мои сделки */
+    .trade-sum { font-size: 12.5px; color: var(--ink-2); }
+    .trade-sum b { color: var(--ink); }
+    .trade { display: grid; grid-template-columns: minmax(220px, 2.2fr) repeat(6, minmax(0, 1fr)) auto; gap: 4px 12px; align-items: center;
+      padding: 7px 0; border-top: 1px solid var(--hairline); font-size: 13.5px; }
+    .trade:first-child { border-top: 0; }
+    .trade.is-closed { opacity: .62; }
+    .trade-name { min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+    .trade-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; max-width: 100%; overflow: hidden; }
+    .trade-name b { font-weight: 600; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .trade-title-row .basis { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .trade.is-buy .action { background: var(--good-soft); color: var(--good-ink); }
+    .trade.is-sell .action { background: var(--crit-soft); color: var(--crit-ink); }
+    .trade-cell { display: flex; flex-direction: column; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .trade-cell i { font-style: normal; font-size: 11px; color: var(--muted); }
+    .trade-cell .size-input { width: 100%; max-width: 110px; padding: 3px 8px; }
+    .trade-cell.up { color: var(--good-ink); font-weight: 600; }
+    .trade-cell.down { color: var(--crit-ink); font-weight: 600; }
+    .trade-btn { justify-self: end; max-width: 100%; }
+    .trade-btn .btn-decision { padding: 5px 10px; font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .trades-scroll { max-height: clamp(220px, 38vh, 380px); overflow-y: auto; padding-right: 2px; }
+    .bond-list { display: flex; flex-direction: column; }
+    .bond-row { display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto auto minmax(7.5rem, auto); gap: 6px 12px; align-items: center;
+      padding: 7px 0; border-top: 1px solid var(--hairline); font-size: 13.5px; }
+    .sell-row { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 4px 10px; }
+    .target-buy-list.has-bond-rows { border-top: 1px solid var(--hairline); margin-top: 4px; padding-top: 2px; }
+    .target-buy-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+    .target-buy-row .mark { background: var(--good-soft); color: var(--good-ink); }
+    .bond-num { display: flex; flex-direction: column; align-items: flex-end; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .bond-num b { font-weight: 600; }
+    .bond-lbl { font-size: 11.5px; color: var(--muted); line-height: 1.2; }
+    .bond-row:first-child { border-top: 0; }
+    .bond-row.is-closed { opacity: .62; }
+    .bond-name { min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+    .bond-name b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bond-name .idea-isin, .bond-name .mark-why { overflow-wrap: anywhere; }
+    .bond-no { color: var(--good-ink); font-weight: 600; }
+    .bond-more { color: var(--good-ink); font-weight: 600; }
+    .bond-cell { display: flex; flex-direction: column; min-width: 0; }
+    .bond-cell > span, .bond-cell.num { white-space: nowrap; }
+    .bond-cell i { font-style: normal; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bond-cell .ceil { display: block; font-size: 11px; line-height: 1.25; white-space: normal; }
+    .bond-cell .clip { overflow: hidden; text-overflow: ellipsis; }
+    .bond-act { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; font-size: 12px; min-width: 0; }
+    .bond-act .btn-decision { padding: 5px 10px; font-size: 12px; white-space: nowrap; max-width: 100%; }
+    .bond-qty { width: 72px; padding: 5px 8px; }
+    .trade-hint { font-size: 13px; color: var(--muted); }
+    /* Сделки по умолчанию: метка основания, «Исправить», просьба загрузить отчёт */
+    .basis { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--axis); color: var(--muted); white-space: nowrap; }
+    .basis.wait { color: var(--ink-2); border-style: dashed; }
+    .basis.ok { color: var(--good-ink); border-color: var(--good); }
+    .fix { font-size: 12px; color: var(--muted); }
+    .fix summary { cursor: pointer; color: var(--accent); white-space: nowrap; }
+    .fix[open] { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; }
+    .fix label { display: flex; flex-direction: column; gap: 2px; }
+    .fix label i { font-style: normal; }
+    .fix .size-input { width: 96px; padding: 4px 8px; }
+    .trade-fix { grid-column: 1 / -1; }
+    .assume-nag { font-size: 13px; color: var(--ink); border-left: 2px solid var(--accent); padding: 3px 0 3px 10px; margin: 4px 0 6px; }
+    .assume-last { font-size: 12.5px; color: var(--muted); margin: 0 0 6px; }
+    .assume-last summary { cursor: pointer; color: var(--accent); margin-top: 2px; }
+    .assume-note { font-size: 13px; color: var(--muted); margin: 0; }
+
+    .target-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-bottom: 2px; border-bottom: 0; }
+    .target-head .section-title { margin: 0; }
+    .mini-warn { background: none; border: 0; padding: 2px 4px; font-size: 12px; color: var(--warn-ink); cursor: help; border-radius: 6px; line-height: 1; }
+    .mini-warn:focus-visible, .target-donut-svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+    .target-donut-wrap { flex: 1 1 auto; display: grid; place-items: center; min-height: 0; position: relative; padding-top: 2px; }
+    /* Календарь выплат внутри правой колонки .overview */
+    #calendar { grid-area: cal; display: flex; flex-direction: column; min-height: 0; padding: 0 0 0 20px; border-top: 0; border-left: 1px solid var(--hairline); }
+    @media (max-width: 1059px) and (min-width: 681px) {
+      #calendar { border-left: 0; padding: 14px 0 0; margin-top: 14px; border-top: 1px solid var(--hairline); }
+    }
+    #calendar:hover, #calendar:focus-within { z-index: 3; }
+    #calendar .section-head { gap: 6px; margin-bottom: 6px; }
+    #cal-sub { font-size: 11.5px; }
+    .cal-total { margin-top: 6px !important; font-size: 12px; }
+    .cal-switch { display: flex; align-items: center; gap: 4px; }
+    .cal-title { font-size: 14px; font-weight: 600; min-width: 108px; text-align: center; }
+    .cal-nav { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface-2); color: var(--ink-2);
+      display: inline-grid; place-items: center; cursor: pointer; }
+    .cal-nav:hover:not([disabled]) { background: var(--surface-3); color: var(--ink); }
+    .cal-nav[disabled] { opacity: .35; cursor: default; }
+    .cal-nav svg { width: 14px; height: 14px; }
+    .cal-today { font-size: 11.5px; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 2px 5px; }
+    .cal-today[hidden] { display: none; }
+    .cal-head, .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+    .cal-head { font-size: 10.5px; color: var(--muted); text-align: center; margin-bottom: 4px; }
+    .cal-grid { transition: opacity .2s ease; }
+    .cal-grid.loading { opacity: .4; }
+    .cal-day { min-height: 28px; border-radius: 6px; background: rgba(255, 255, 255, .025); padding: 2px 3px; border: 1px solid transparent;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 2px; text-align: left; color: inherit; font: inherit; min-width: 0; }
+    .cal-day.blank { background: transparent; }
+    .cal-day.weekend { background: var(--weekend); }
+    .cal-day.weekend .cal-n { color: var(--muted); }
+    .cal-day.today { border-color: var(--accent); }
+    .cal-day.past .cal-n, .cal-day.past .cal-sum { opacity: .5; }
+    .cal-day.has-flow { cursor: pointer; background: rgba(93, 184, 146, .07); }
+    .cal-day.has-flow:hover { background: rgba(93, 184, 146, .13); }
+    .cal-cell { position: relative; min-width: 0; display: grid; }
+    .cal-day.selected { border-color: var(--s-coupon); }
+    .tip { display: none; position: absolute; z-index: 20; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+      width: max-content; max-width: 260px; background: var(--surface-3); color: var(--ink); border: 1px solid var(--axis); border-radius: 10px; padding: 10px 12px;
+      font-size: 12px; line-height: 1.45; box-shadow: 0 12px 30px -10px rgba(0, 0, 0, .6); pointer-events: none; text-align: left; font-weight: 400; }
+    .tip b { display: block; margin-bottom: 4px; font-size: 12px; }
+    .tip-row { display: flex; justify-content: space-between; gap: 14px; }
+    .tip-row span:last-child { text-align: right; white-space: nowrap; }
+    .tip-note { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); color: var(--muted); }
+    .cal-day:not(.tip-dismissed):hover + .tip, .cal-day:not(.tip-dismissed):focus-visible + .tip, .cal-day.selected + .tip { display: block; }
+    .cal-grid > :nth-last-child(-n+14) .tip { top: auto; bottom: calc(100% + 6px); }
+    .cal-grid > :nth-child(7n+1) .tip, .cal-grid > :nth-child(7n+2) .tip { left: 0; transform: none; }
+    .cal-grid > :nth-child(7n) .tip, .cal-grid > :nth-child(7n+6) .tip { left: auto; right: 0; transform: none; }
+    .cal-n { font-size: 10.5px; font-weight: 600; color: var(--ink-2); }
+    .cal-sum { font-size: 10px; font-weight: 600; color: var(--ink); text-align: right; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cal-bar { display: flex; gap: 2px; height: 3px; }
+    .cal-bar span { height: 100%; border-radius: 2px; min-width: 3px; }
+    .cal-total { display: flex; justify-content: space-between; gap: 6px 12px; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--ink-2); flex-wrap: wrap; }
+    .cal-total b { color: var(--ink); }
+
+    /* Налоги */
+    details summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-top: 6px; }
+    #tax { padding: 16px 0 4px; }
+    #tax.is-folded { padding: 14px 0 4px; }
+    #tax.is-folded .tax-body { display: none; }
+    .tax-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+    .tax-head .section-title { margin: 0; }
+    .tax-brief { flex: 1 1 220px; min-width: 0; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tax-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+    .tax-body { margin-top: 8px; }
+    #tax .section-sub { margin-top: 5px; }
+    .tax-plan-group { margin-top: 8px; font-size: 12.5px; }
+    .tax-plan-group-title { font-weight: 600; color: var(--ink); margin-bottom: 4px; }
+    .tax-plan-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+    .tax-plan-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 0;
+      border-radius: 0; background: transparent; border: 0; border-top: 1px solid var(--hairline); font-size: 12.5px; }
+    .tax-plan-list .tax-plan-row:first-child { border-top: 0; }
+    .tax-plan-row b { color: var(--ink); }
+    .tax-plan-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-left: auto; }
+    .tax-wash-btn { padding: 3px 9px !important; font-size: 11.5px !important; }
+    .tax-plan-row.is-done { opacity: .68; }
+
+    /* Состав портфеля: таблица на всю ширину с плавным раскрытием и внутренним скроллом */
+    .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chips { display: inline-flex; background: rgba(5, 12, 25, .45); border-radius: 10px; padding: 2px; gap: 2px; flex-wrap: wrap; }
+    .chip { border: 0; background: transparent; padding: 5px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+    .chip[aria-pressed="true"] { background: var(--surface-3); color: var(--ink); }
+    .search { flex: 1 1 150px; min-width: 0; max-width: 230px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--hairline);
+      background: rgba(5, 12, 25, .45); color: var(--ink); font-size: 13px; }
+    .search:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+    .portfolio-collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .24s ease, opacity .2s ease; }
+    .portfolio-collapse-inner { min-height: 0; overflow: hidden; }
+    #portfolio-block.collapsed .portfolio-collapse { grid-template-rows: 0fr; opacity: 0; visibility: hidden; }
+    .table-wrap { overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; margin-top: 10px; border: 0; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); border-radius: 0; max-height: clamp(260px, 42vh, 430px); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    thead th { position: sticky; top: 0; background: #16253F; box-shadow: 0 1px 0 var(--hairline); color: var(--muted); font-size: 11px; font-weight: 600; text-align: left; padding: 7px 10px; white-space: nowrap; z-index: 2; }
+    tbody td { padding: 6px 10px; border-top: 1px solid var(--hairline); white-space: nowrap; }
+    tbody tr:hover td { background: rgba(255, 255, 255, .025); }
+    td.r, th.r { text-align: right; }
+    td.name { white-space: normal; min-width: 170px; font-weight: 500; }
+    .cell-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 1px; }
+    .dossier-link { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; font-weight: inherit; text-align: left; cursor: pointer; }
+    .dossier-link:hover { color: var(--accent); text-decoration: underline; }
+    .heartbeat-line { font-size: 11.5px; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+    .dossier-badge { display: inline-block; font-size: 11.5px; padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.06); color: var(--ink-2); margin-right: 6px; }
+    .dossier-badge.is-warn { background: var(--warn-soft); color: var(--warn-ink); }
+    .dossier-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
+    .dossier-list li { margin-bottom: 5px; }
+    .cur-tag { font-size: 10.5px; color: var(--muted); margin-left: 3px; font-weight: 500; }
+    .tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+    .marks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 3px; font-weight: 400; }
+    .mark { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.45; padding: 0 6px; border-radius: 6px; white-space: nowrap; }
+    .mark-out { background: var(--crit-soft); color: var(--crit-ink); }
+    .mark-low { background: var(--warn-soft); color: var(--warn-ink); }
+    .mark-ldv { background: rgba(111, 159, 219, .14); color: var(--ink-2); }
+    .mark-ldv-soon { background: var(--warn-soft); color: var(--warn-ink); }
+    .mark-ldv-ok { background: var(--good-soft); color: var(--good-ink); }
+    .ldv-btn { border: 0; cursor: pointer; font-family: inherit; }
+    .ldv-btn:hover { filter: brightness(1.12); }
+    .ldv-add { background: none; border: 0; padding: 0 2px; margin-left: 4px; color: var(--muted); font-size: 11px; cursor: pointer; font-family: inherit; opacity: .72; }
+    .ldv-add:hover { color: var(--accent); opacity: 1; }
+    .mark-why { font-size: 12.5px; color: var(--muted); }
+    .mark-btns { display: flex; gap: 6px; margin-top: 5px; }
+    .mark-btns .btn-decision { padding: 5px 10px; font-size: 12px; }
+    .mark-btns .bond-qty { width: 64px; padding: 4px 8px; font-size: 12px; }
+    .chg-up { color: var(--good-ink); }
+    .chg-down { color: var(--crit-ink); }
+    .table-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+    .site-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 16px; padding-top: 4px; }
+    .site-footer:empty { display: none; }
+    .site-foot { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+    .api-balances { display: flex; flex-wrap: wrap; justify-content: center; align-items: start; gap: 6px 14px; }
+    .api-balance { display: grid; gap: 1px; }
+    .api-balance-meta { font-size: 11px; }
+    .api-balance-renew { color: var(--crit-ink); }
+
+    @media (max-width: 960px) {
+      .board-list.cols { grid-template-columns: minmax(0, 1fr); }
+      .trade { grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)) auto; }
+      .trade .opt { display: none; }
+      .trade-btn { grid-column: 5; }
+    }
+    @media (max-width: 680px) {
+      body { background-attachment: scroll; }
+      .wrap { padding: 12px 12px 40px; gap: 18px; }
+      .card { padding: 14px 0 4px; }
+      .overview, .overview.is-no-target { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; gap: 14px; }
+      .hero-main { flex-basis: auto; }
+      .tax-actions { flex-wrap: wrap; max-width: 100%; }
+      .tax-actions .btn { white-space: normal; }
+      .overview > .card.hero { grid-area: auto; display: flex; flex-direction: column; gap: 10px; border-top: 0; padding: 0; }
+      .hero-upper { grid-area: auto; }
+      .overview .accounts-strip { grid-area: auto; margin-top: 4px; }
+      #target-portfolio { grid-area: auto; width: 100%; max-width: none; justify-self: stretch; border-right: 0; border-top: 1px solid var(--hairline); padding: 14px 0 0; }
+      .target-donut-svg { width: min(220px, 72vw); margin: 0 auto; }
+      #calendar { grid-area: auto; padding: 14px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
+      .mini-card { border-left: 0; border-top: 1px solid var(--hairline); padding: 10px 0 0; }
+      .hero-top { flex-direction: column; }
+      .hero-mini { width: 100%; }
+      .mini-card { flex: 1 1 140px; }
+      .hero-value { font-size: 28px; }
+      .topbar-actions { width: 100%; flex-wrap: wrap; }
+      .topbar-actions #btn-upload { flex: 1 1 190px; min-width: 0; white-space: normal; }
+      .trade { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+      .trade-name { grid-column: 1 / 3; }
+      .trade-btn { grid-column: 3; }
+      .bond-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+      .sell-row { grid-template-columns: minmax(0, 1fr) auto; }
+      .target-buy-row { grid-template-columns: minmax(0, 1fr) auto; }
+      .target-buy-row .bond-name { grid-column: auto; }
+      .bond-name { grid-column: 1 / -1; }
+      .bond-name ~ .bond-cell:not(.opt) { grid-column: auto; }
+      .bond-act { grid-column: 1 / -1; justify-content: stretch; }
+      .bond-act .btn-decision { flex: 1; }
+      .trade-cell .size-input { max-width: none; }
+      .idea-actions { margin-left: 0; width: 100%; }
+      .idea-actions .btn-decision { flex: 1; padding: 8px 12px; }
+      .cal-day { min-height: 40px; padding: 4px; border-radius: 8px; }
+      .cal-sum { font-size: 10px; }
+      .cal-sum .cur { display: none; }
+      .cal-title { min-width: 0; }
+      .site-footer { justify-content: center; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
+
+    /* Кривая индекса МосБиржи в шапке (18.11): срок под ширину, наведение — дата и значение */
+    .index-spark { flex: 1 1 0; min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center;
+      gap: 6px; position: relative; padding: 0 6px; }
+    .index-spark.is-hidden { visibility: hidden; }
+    .spark-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+    .spark-head b { color: var(--ink); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .spark-chg { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .spark-chg.up { color: var(--good-ink); }
+    .spark-chg.down { color: var(--crit-ink); }
+    .spark-years { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
+    .spark-years button { font: inherit; font-size: 11px; line-height: 1; color: var(--muted); background: none; border: 1px solid transparent;
+      border-radius: 6px; padding: 2px 5px; min-width: 24px; min-height: 24px; cursor: pointer; font-variant-numeric: tabular-nums; }
+    .spark-years button:hover { color: var(--ink); }
+    .spark-years button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+    .spark-years button[aria-pressed="true"] { color: var(--ink); border-color: var(--hairline); background: var(--surface-2); }
+    .spark-years span { font-size: 11px; margin-left: 1px; }
+    .spark-svg { width: 100%; height: 46px; display: block; overflow: visible; cursor: crosshair; }
+    .spark-tip { position: absolute; top: 0; right: 6px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums;
+      background: var(--surface-2); border: 1px solid var(--hairline); border-radius: 8px; padding: 1px 8px; pointer-events: none; }
+    @media (min-width: 761px) { #acc-mobile-bar { display: none; } }
+    @media (max-width: 760px) {
+      .index-spark { display: none; }
+      #acc-mobile-bar {
+        display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto;
+        position: sticky; top: 0; z-index: 40;
+        background: rgba(11, 21, 39, .95); backdrop-filter: blur(8px);
+        padding: 8px 0; margin: 0 0 10px; border-bottom: 1px solid var(--hairline);
+      }
+    }
+
+    .icon-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+    /* Двухсчётный минималистичный слой (GLM-5.3, Stage 1 — активен только при has_iis3) */
+    :root {
+      --iis: #4E9AA0;
+      --iis-ink: #8CD3D8;
+      --iis-soft: rgba(78, 154, 160, .15);
+      --bs: #B0776E;
+      --bs-ink: #E4B4A8;
+      --bs-soft: rgba(176, 119, 110, .16);
+    }
+    .accounts-strip {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+      font-size: 12.5px; color: var(--ink-2); margin-top: 4px; padding-top: 4px;
+      border-top: 1px solid var(--hairline);
+    }
+    .acc-item { display: inline-flex; align-items: center; gap: 6px; }
+    .acc-tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--bs-ink); }
+    .acc-tag.is-iis3 { color: var(--iis-ink); }
+    .acc-age-dot {
+      width: 3px; height: 3px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+      background: var(--muted);
+    }
+    .acc-age-dot.is-warn { background: #D89B3C; }
+    .acc-age-dot.is-stale { background: #D96B6B; }
+    .iis-limit-wrap { display: inline-flex; align-items: center; margin: 0; padding: 0; border: 0; }
+    .iis-limit-ring {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11.5px; font-weight: 600; color: var(--iis-ink); cursor: help;
+    }
+    .iis-limit-ring.is-full { color: var(--good-ink); }
+    .iis-limit-svg { width: 22px; height: 22px; display: block; flex: none; overflow: visible; }
+    .iis-limit-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .iis-transfer-hint { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: 12.5px; color: var(--ink-2); }
+    .iis-transfer-hint > summary { cursor: pointer; color: var(--iis-ink); font-weight: 600; list-style: none; }
+    .iis-transfer-hint > summary::-webkit-details-marker { display: none; }
+    .iis-transfer-steps { margin: 6px 0 4px 16px; padding: 0; display: grid; gap: 3px; }
+    #btn-upload.is-dragover { outline: 2px dashed var(--accent); outline-offset: 2px; }
+    .acc-group-title {
+      font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--bs-ink); font-weight: 600; margin: 0 0 8px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .acc-group-title.is-iis3 { color: var(--iis-ink); }
+    .acc-row-broker { border-left: 3px solid var(--bs) !important; padding-left: 10px; }
+    .acc-row-iis3 { border-left: 3px solid var(--iis) !important; padding-left: 10px; }
+    tr.acc-row-broker, tr.acc-row-iis3 { border-left: 0 !important; padding-left: 0; }
+    tr.acc-row-broker td:first-child { box-shadow: inset 3px 0 0 var(--bs); padding-left: 12px; }
+    tr.acc-row-iis3 td:first-child { box-shadow: inset 3px 0 0 var(--iis); padding-left: 12px; }
+    .acc-group-row td {
+      font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--bs-ink); font-weight: 600; padding: 10px 10px 6px;
+      background: transparent; border-bottom: 1px solid var(--hairline);
+    }
+    .acc-group-row.is-iis3 td { color: var(--iis-ink); }
+    #portfolio-table.is-flat .acc-group-row { display: none; }
+    .acc-badge {
+      display: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px;
+      border-radius: 999px; vertical-align: middle; margin-left: 6px;
+    }
+    #portfolio-table.is-flat .acc-badge { display: inline-block; }
+    .acc-badge-broker { background: var(--bs-soft); color: var(--bs-ink); }
+    .acc-badge-iis3 { background: var(--iis-soft); color: var(--iis-ink); }
+    .urgent-dot {
+      display: inline-block; width: 5px; height: 5px; border-radius: 50%;
+      background: #D89B3C; margin-right: 6px; vertical-align: middle;
+    }
+    @keyframes urgentBreath {
+      0% { background-color: rgba(216, 155, 60, .08); }
+      100% { background-color: transparent; }
+    }
+    @keyframes accReveal {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .is-urgent-row { animation: urgentBreath 900ms ease-out 1; }
+    .acc-reveal { animation: accReveal 240ms ease-out 1; }
+    @media (prefers-reduced-motion: reduce) {
+      .is-urgent-row, .acc-reveal { animation: none !important; transition: none !important; }
+    }
+  </style>
+  <style>{% include 'desk.css' %}</style>
+</head>
+<body>
+{# ---------- Макросы ---------- #}
+{% macro direction(action) -%}
+  {%- set a = (action or '') | upper -%}
+  {%- if 'КУПИТЬ' in a or 'УСРЕДН' in a -%}buy
+  {%- elif 'ПРОДАТЬ' in a or 'ШОРТ' in a or 'ПИК' in a or 'СОКРАТ' in a or 'ЗАМЕН' in a -%}sell
+  {%- else -%}info{%- endif -%}
+{%- endmacro %}
+
+{% macro idea_card(idea) %}
+  {% set dir = direction(idea.action) %}
+  {% set reason_parts = (idea.reason or '').split('📊') %}
+  {% set is_alert = idea.source_type == 'portfolio_alert' %}
+  {# Информационная тревога (новость, «внимание») — одна кнопка «Понял»; продажный детектив («🔴 Продать») — «Продал / Оставить» #}
+  {% set is_notice = (idea.signal_type == 'issuer_news' and dir != 'sell') or (is_alert and dir == 'info') %}
+  <article class="idea idea-card is-{{ dir }}" data-id="{{ idea.id }}" data-action-row="idea-{{ idea.id }}">
+    <div class="idea-head">
+      <span class="action">{{ idea.action or 'Совет' }}</span>
+      <h3 class="idea-title">{{ idea.name or idea.ticker_or_isin }}</h3>
+      <span class="idea-isin">{{ idea.isin or idea.ticker_or_isin }}</span>
+      <span class="kind">{{ 'Акция' if idea.sec_type == 'stock' else 'Облигация' }}</span>
+    </div>
+    {# Штуки и стоп-заявка — отдельными короткими строками: в общем абзаце их не замечали (16.11) #}
+    {% set safe_parts = reason_parts[0].split('💵') %}
+    <p class="idea-reason">{{ safe_parts[0] | human | trim | urlize(32, true, target="_blank") }}</p>
+    {% if safe_parts | length > 1 %}<p class="idea-safety">💵{{ safe_parts[1] | trim }}</p>{% endif %}
+    {% if reason_parts | length > 1 %}<p class="evidence">📊 {{ reason_parts[1] | trim }}</p>{% endif %}
+    {# Цифры вбивать не нужно: штуки берутся из совета, правду покажет следующий отчёт ВТБ (assumed-trades.md) #}
+    {% set auto_trade = idea.id in (auto_trade_ideas or []) %}
+    {% if auto_trade %}<p class="assume-note">Считаю, что вы купили по сигналу. Свежий отчёт ВТБ это подтвердит или поправит.</p>{% endif %}
+    <div class="idea-foot">
+      <div class="facts">
+        {% if idea.horizon %}<span><i>Срок</i> {{ idea.horizon }}</span>{% endif %}
+        {% if idea.target %}<span><i>Ориентир</i> {{ idea.target }}</span>{% endif %}
+        {% if idea.entry_price and not is_notice %}<span class="num"><i>Вход</i> {{ "%.2f" | format(idea.entry_price) }}</span>{% endif %}
+        {% if idea.probability is not none %}<span title="Насколько нейросеть уверена, что идея обыграет рынок. Проверяется по факту."><i>Уверенность</i> {{ (idea.probability * 100) | round | int }}%</span>{% endif %}
+        {% if idea.excess_pct is not none %}
+          {% if idea.excess_pct > 0 %}<span class="verdict ok">✓ {{ idea.excess_pct | signed }}% к индексу</span>
+          {% else %}<span class="verdict bad">✕ {{ idea.excess_pct | signed }}% к индексу</span>{% endif %}
+        {% elif idea.in_stats and idea.horizon_days and not is_notice %}
+          <span class="verdict wait">◷ итог через {{ idea.horizon_days }} торг. дн.</span>
+        {% endif %}
+      </div>
+      <div class="idea-actions">
+        {% if is_notice %}
+          <button class="btn-decision btn-accept" type="button" onclick="makeDecision({{ idea.id }}, 'accepted', this)" title="Прочитал — убрать карточку">✅ Понял</button>
+        {% elif is_alert and dir == 'sell' %}
+          {% for acc in idea.sell_accounts %}
+          <span class="sale-control">
+            {% if acc.half_qty %}
+            <input class="sell-qty" type="number" min="1" max="{{ acc.quantity | int }}" step="1" required value="{{ acc.half_qty }}" aria-label="Продано штук · {{ acc.label }}" style="width:4.5em"> из {{ acc.quantity | int }} шт.
+            {% endif %}
+            <button class="btn-decision btn-accept" type="button" data-held="{{ acc.quantity }}" data-account="{{ acc.account_id }}" onclick="makeDecision({{ idea.id }}, 'accepted', this, true, this.dataset.account)">✅ Продал{% if not acc.half_qty or acc.quantity == 1 %} всё{% endif %}{% if has_iis3 %} · {{ acc.label }}{% endif %}</button>
+          </span>
+          {% else %}
+          <button class="btn-decision btn-accept" type="button" onclick="makeDecision({{ idea.id }}, 'accepted', this, true)">✅ Продал</button>
+          {% endfor %}
+          <button class="btn-decision btn-reject" type="button" onclick="makeDecision({{ idea.id }}, 'rejected', this)" title="Оставить бумагу, скрыть карточку">✕ Оставить</button>
+        {% elif auto_trade %}
+          <button class="btn-decision btn-accept" type="button" onclick="makeDecision({{ idea.id }}, 'accepted', this)" title="Купил — убрать карточку, сделка уже в «Моих сделках»">✅ Купил</button>
+          <button class="btn-decision btn-reject" type="button" onclick="makeDecision({{ idea.id }}, 'rejected', this)" title="Не покупал — агент снимет сделку и не будет по ней писать">✕ Не покупал</button>
+        {% else %}
+          <button class="btn-decision btn-accept" type="button" onclick="makeDecision({{ idea.id }}, 'accepted', this)" title="Сделал — агент начнёт вести сделку. Цифры не нужны: штуки возьму из совета, отчёт ВТБ уточнит">✅ Принял</button>
+          <button class="btn-decision btn-reject" type="button" onclick="makeDecision({{ idea.id }}, 'rejected', this)" title="Не стал делать — скрыть карточку">✕ Отказался</button>
+        {% endif %}
+      </div>
+    </div>
+  </article>
+{% endmacro %}
+
+{# Строка подбора облигаций: отмечать покупку не нужно — её покажет следующий отчёт ВТБ. Кнопка одна: «Не предлагать» #}
+{% macro bond_row(p, mute_days, acc_type=None, acc_label=None) %}
+  {% set rating = p.details.get('rating_details') or ('госбумага' if p.details.get('kind') == 'ofz' or p.details.get('sovereign') else p.rating) %}
+  {% set hd = p.details.get('horizon_date') %}
+  <div class="bond-row{% if acc_type %} acc-row-{{ acc_type }}{% endif %}{% if p.status in ('bought', 'muted', 'cancelled') %} is-closed{% endif %}" data-id="{{ p.id }}" data-action-row="bond-{{ p.id }}">
+    <div class="bond-name"><b title="{{ p.name }}">{% if p.details.get('no') %}<span class="bond-no">№{{ p.details.get('no') }}</span> {% endif %}{{ p.name }}</b><span class="idea-isin">{% if p.details.get('cross_account_note') %}<span class="bond-more" title="Этот выпуск уже в списке ИИС. Здесь добавка: на ИИС денег на корзину не хватило или остался зазор до потолка эмитента">{{ p.details.get('cross_account_note') }}</span> · {% elif p.details.get('held_same') %}<span class="bond-more">докупить</span> · {% endif %}{% if p.details.get('insurance') %}<span class="bond-more">страховка от рубля</span> · {% elif p.details.get('is_floater') %}<span class="bond-more">флоатер</span> · {% endif %}{{ p.isin }}{% if rating %} · {{ rating }}{% endif %}{% if hd %} · {{ 'оф. ' if p.details.get('has_put') else '' }}{{ hd[5:7] ~ '.' ~ hd[:4] }}{% endif %}</span></div>
+    {% set goal = (p.details or {}).get('coupon_target') if acc_type == 'iis3' else none %}
+    <div class="bond-cell num"{% if not (p.is_showcase or p.kind == 'showcase' or p.only_ceiling) %} title="{{ p.quantity }} шт."{% endif %}>
+      {% if goal %}
+      <i title="1 лот ≈{{ (p.details.lot_rub or 0) | money(0) }} ₽. Максимум учитывает недовес корзины, ограничения риска, объём предложений, НКД и комиссию.">на купоны · {{ 'короткие' if goal.bucket == 'short' else 'корпоративные' }}</i>
+      {% if goal.quantity %}
+      <span>до ≈{{ goal.cost_rub | money(0) }} ₽</span>
+      <span class="muted ceil">{{ goal.quantity }} шт. до потолка{% if p.kind == 'pick' %} · сейчас {{ p.quantity }} шт. ≈{{ p.cost_rub | money(0) }} ₽{% endif %}</span>
+      {% else %}<span>{{ 'Нет недовеса' if goal.known else 'Доли уточняются' }}</span><span class="muted ceil">наблюдать</span>{% endif %}
+      {% elif p.is_showcase or p.kind == 'showcase' %}{% if acc_type == 'iis3' %}<i title="1 лот ≈{{ (p.details.get('lot_rub') or p.details.get('unit_rub') or 0) | money(0) }} ₽">на купоны</i><span>до ≈{{ (p.ceiling_rub or 0) | money(0) }} ₽</span>{% else %}<i title="Свободных денег меньше 5 000 ₽ — справочно лучшая бумага сейчас (лимит на эмитента до ≈{{ (p.ceiling_rub or 0) | money(0) }} ₽)">справочно</i><span>до ≈{{ (p.ceiling_rub or 0) | money(0) }} ₽</span>{% endif %}{% elif p.only_ceiling %}<i title="Свободных денег на неё нет: купить можно после продажи или пополнения, до потолка на эмитента">до потолка</i><span>≈{{ (p.ceiling_rub or 0) | money(0) }} ₽</span>{% else %}<i>сумма</i><span>≈{{ (p.cost_rub or 0) | money(0) }} ₽</span>{% if p.ceiling_rub %}<span class="muted ceil" title="Столько можно докупить до потолка на эмитента, если появятся деньги">до потолка ≈{{ p.ceiling_rub | money(0) }} ₽</span>{% endif %}{% endif %}</div>
+    <div class="bond-cell num"><i>не дороже</i><span>{{ "%.2f" | format(p.price_limit) }}%</span></div>
+    {% if p.details.get('insurance') %}
+    <div class="bond-cell num" title="доходность в валюте номинала ({{ p.details.get('fx_unit') }}) до налога; {{ 'ИИС-3: курсовая прибыль без НДФЛ' if acc_type == 'iis3' else 'курсовая прибыль — налог ' ~ broker_tax_pct_label() }}; курс {{ p.details.get('fx_rate_source') or '' }} от {{ p.details.get('fx_rate_date') or '—' }}. Это страховка от падения рубля, а не способ заработать{% if p.details.get('rank_yield') is not none %}; приоритет {{ '%.2f' | format(p.details.get('rank_yield')) }}{% if p.details.get('rank_factors') %} ({{ p.details.get('rank_factors') | join(', ') }}){% endif %}{% endif %}"><i>в {{ {'USD': 'долларах', 'CNY': 'юанях', 'EUR': 'евро'}.get(p.details.get('fx_unit'), 'валюте') }}, до налога</i><span>≈{{ "%.1f" | format(p.yield_pct) }}%</span></div>
+    {% else %}
+    <div class="bond-cell num" title="{{ 'без НДФЛ (ИИС-3) и после комиссии покупки' if acc_type == 'iis3' else 'после налога ' ~ broker_tax_pct_label() ~ ' и комиссии покупки' }} {{ side_fee_text }}%{% if p.details.get('rank_yield') is not none %}; приоритет {{ '%.2f' | format(p.details.get('rank_yield')) }}{% if p.details.get('rank_factors') %} ({{ p.details.get('rank_factors') | join(', ') }}){% endif %}{% endif %}"><i>в год, чистыми</i><span>{{ "%.1f" | format(p.yield_pct) }}%</span></div>
+    {% endif %}
+    <div class="bond-act">
+      {% set btn_sfx = ' · ' ~ acc_label if acc_label else '' %}
+      {% if p.status == 'bought' %}
+        <span class="muted">куплено {{ '%g' | format(p.bought_qty) }} шт.{% if p.details.get('basis') == 'assumed' %} · ждёт отчёта{% elif p.details.get('basis') == 'confirmed' %} · по отчёту{% endif %}</span>
+        <button class="btn-decision btn-reject" type="button" onclick="bondPick({{ p.id }}, 'cancel', this)" title="Отметили по ошибке — вернуть как было">{{ 'Не покупал' if p.details.get('basis') == 'assumed' else 'Отменить' }}{{ btn_sfx }}</button>
+      {% elif p.status == 'muted' %}
+        <span class="muted">не предлагаю {{ mute_days }} дн.</span>
+        <button class="btn-decision btn-reject" type="button" onclick="bondPick({{ p.id }}, 'cancel', this)">Отменить{{ btn_sfx }}</button>
+      {% elif p.status == 'cancelled' %}
+        <span class="muted" title="Вы нажимали «Купил», но в отчёте ВТБ этой бумаги не оказалось">в отчёте не видно</span>
+      {% else %}
+        {# «Купил» не нужен: купленное агент сам увидит в следующем отчёте ВТБ #}
+        <button class="btn-decision btn-reject" type="button" onclick="bondPick({{ p.id }}, 'mute', this)" title="Не предлагать эту бумагу {{ mute_days }} дней">✕ Не предлагать{{ btn_sfx }}</button>
+      {% endif %}
+    </div>
+  </div>
+{% endmacro %}
+
+{% set status_meta = {
+  'работает': ('st-works', '✓', 'работает'),
+  'не работает': ('st-fails', '✕', 'не работает'),
+  'нет эффекта': ('st-noedge', '≈', 'как монетка'),
+  'проверяется': ('st-testing', '◷', 'мало данных'),
+} %}
+
+<div class="wrap" id="start">
+  {% include 'desk.html' %}
+
+  <!-- Шапка -->
+  <header class="topbar">
+    <div class="topbar-meta">
+      <p class="brand">{{ request.app.title }}</p>
+      <span class="status-line"><i class="dot-live {{ health.level }}"></i>{% if last_update %}Цены обновлены {{ last_update }}{% else %}Цен ещё нет{% endif %}</span>
+      {% if data_guard_line %}<span class="status-problem warn">{{ data_guard_line }}</span>{% endif %}
+      {% if health.text %}<span class="status-problem {{ health.level }}">{{ health.text }}</span>{% endif %}
+      {% if task_failures %}<details class="task-failures"><summary class="status-problem warn">Сбоев за неделю: {{ task_failures|length }}</summary>
+        <ul>{% for f in task_failures %}
+          <li><div><b>{{ f.task }}</b><time>{{ f.when }}</time></div>{{ f.text }}
+            {% if f.recovered %}<span>Успешный запуск {{ f.recovered }}</span>{% endif %}
+          </li>
+        {% endfor %}</ul></details>{% endif %}
+      {% if not tg_configured %}<span class="status-problem warn">Telegram не настроен — сообщения не уходят</span>{% endif %}
+      {% if next_run %}<span class="next-analysis">Следующий анализ: {{ next_run }}</span>{% endif %}
+      {% if market_regime %}<span class="regime-line {{ 'bear' if market_regime.regime == 'bear' else 'bull' }}" id="market-regime"{% if market_regime.close is not none and market_regime.sma50 is not none and market_regime.diff_pct is not none %} title="IMOEX {{ '%.0f' | format(market_regime.close) }} против средней 50 дн. {{ '%.0f' | format(market_regime.sma50) }} ({{ market_regime.diff_pct | signed(1) }}%)"{% endif %}>{{ '🐻 Режим рынка: медвежий' if market_regime.regime == 'bear' else '🐂 Режим рынка: бычий' }}{% if market_regime.diff_pct is not none %} ({{ market_regime.diff_pct | signed(1) }}% к 50 дн.){% endif %}</span>{% endif %}
+    </div>
+    {% if imoex_curve and imoex_curve|length > 1 %}
+    <div class="index-spark" id="index-spark" aria-label="Индекс МосБиржи">
+      <div class="spark-head"><span id="spark-name">Индекс МосБиржи</span><b id="spark-last"></b><span class="spark-chg" id="spark-chg"></span><span id="spark-period"></span><span class="spark-years" role="group" aria-label="Срок кривой"><button type="button" data-years="1d" title="За 1 день">1 д</button><button type="button" data-years="1m" title="За 1 месяц">1 мес</button><button type="button" data-years="1" title="За год">1</button><button type="button" data-years="2" title="За 2 года">2</button><button type="button" data-years="5" title="За 5 лет">5</button><span id="spark-years-word">лет</span></span></div>
+      <svg class="spark-svg" id="spark-svg" role="img" aria-label="Кривая индекса МосБиржи"></svg>
+      <span class="spark-tip" id="spark-tip" hidden></span>
+    </div>
+    <script id="imoex-data" type="application/json">{{ imoex_curve | tojson }}</script>
+    <script id="imoex-day-data" type="application/json">{{ imoex_day_curve | tojson }}</script>
+    {% endif %}
+    <div class="topbar-actions">
+      {% if music_tracks %}
+      <button class="icon-btn" id="btn-music" type="button" onclick="toggleMusic()" aria-pressed="false"
+              title="{{ music_tracks[0].title }}" aria-label="Фоновая музыка">
+        <svg class="music-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <svg class="music-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path d="M3 3l18 18"/></svg>
+      </button>
+      <script id="music-data" type="application/json">{{ music_tracks | tojson }}</script>
+      <audio id="bg-music" preload="none" hidden></audio>
+      {% endif %}
+      <button class="icon-btn" type="button" onclick="document.getElementById('journal-dialog').showModal()"
+              title="Журнал проекта: что сделано и что дальше" aria-label="Журнал">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H20v16H5.5A1.5 1.5 0 0 0 4 20.5z"/><path d="M4 20.5A1.5 1.5 0 0 0 5.5 22H20v-3"/><path d="M8 7h8M8 11h6"/></svg>
+      </button>
+      <button class="icon-btn" type="button" onclick="document.getElementById('plan-dialog').showModal()"
+              title="План" aria-label="План">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+      </button>
+      {% if benefit %}
+      <button class="icon-btn" type="button" onclick="document.getElementById('benefit-dialog').showModal()"
+              title="Книга пользы" aria-label="Книга">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17H4.5A2.5 2.5 0 0 0 2 22z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H12v17h7.5a2.5 2.5 0 0 1 2.5 2z"/></svg>
+      </button>
+      {% endif %}
+      <button class="icon-btn" type="button" onclick="openSchemeDialog()"
+              title="Схема устройства агента: что включено и как связано" aria-label="Схема">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><circle cx="12" cy="12" r="2.5"/><path d="M7.5 12h2M14.2 10.8 16.8 7.5M14.2 13.2l2.6 3.3"/></svg>
+      </button>
+      <button id="btn-upload" class="btn btn-primary{% if report_stale %} is-stale{% endif %}" type="button" aria-label="Загрузить отчёт ВТБ" title="{{ report_hint }}{% if report_stale and has_report %}&#10;Пора обновить отчёт{% endif %}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
+        Загрузить отчёт ВТБ
+      </button>
+      <input type="file" id="file-input" accept=".xlsx" multiple hidden onchange="uploadReport(this)">
+    </div>
+  </header>
+  <div id="action-feedback">
+    <p id="action-status" class="toast" role="status" aria-live="polite"></p>
+    <div id="upload-progress" class="upload-progress" hidden aria-hidden="true"><div id="upload-progress-bar" class="upload-progress-bar"></div></div>
+  </div>
+  <div id="recalc-notice" class="banner recalc-notice" hidden>
+    <div>
+      <p id="recalc-message" role="status"></p>
+      <button id="retry-recalc" class="btn btn-quiet btn-sm" type="button">Повторить расчёт</button>
+    </div>
+  </div>
+  {% if has_iis3 and (accounts_view | selectattr('account_type', 'equalto', 'broker') | list) %}
+  <nav class="chips" id="acc-mobile-bar" role="group" aria-label="Счёт в блоке покупки и продажи">
+    <button class="chip chip-acc" type="button" data-acc="all" aria-pressed="true">Все счета</button>
+    <button class="chip chip-acc" type="button" data-acc="broker" aria-pressed="false">БС</button>
+    <button class="chip chip-acc" type="button" data-acc="iis3" aria-pressed="false">ИИС-3</button>
+  </nav>
+  {% endif %}
+
+  {% if weak_password %}
+  <div class="banner" role="alert">
+    <span aria-hidden="true">⚠️</span>
+    <div><strong>Пароль панели не задан или слишком простой.</strong> Задайте надёжный <code>DASHBOARD_PASSWORD</code> в <code>.env</code> и перезапустите сервис. Пока пароля нет, панель открывается только с этого же компьютера.</div>
+  </div>
+  {% endif %}
+
+  {% macro balance(label, amount, hint='') -%}
+    <span class="balance" tabindex="0" role="group" aria-label="{{ label }}"{% if hint %} data-hint="{{ hint }}"{% endif %}><span aria-hidden="true">{{ amount }}</span></span>
+  {%- endmacro %}
+  <section class="overview{% if not target_card %} is-no-target{% endif %}" aria-label="Сводка портфеля">
+    <div class="card hero">
+      <div class="hero-upper">
+        <div class="hero-top">
+          <div class="hero-main">
+            <h2 class="section-title" title="Бумаги в обращении и деньги за вычетом шортов. Выпуски с подтверждённым прекращением торгов исключены.">Всего на счёте</h2>
+            {% if unsupported_accounts %}<p role="alert">Найден лишний договор. Поддерживается один БС и один ИИС-3. Проверьте счета перед сделками.</p>{% endif %}
+            {% if has_report %}<p class="hero-value num">{% if exact_net_total is not none %}{{ balance('Всего на счёте, рубли', exact_net_total | money) }}<small>₽</small>{% else %}—{% endif %}</p>
+            {% else %}<p class="section-sub">Загрузите отчёт ВТБ, чтобы увидеть баланс и состав портфеля.</p>{% endif %}
+            {% if summary.missing_fx_values %}<p class="section-sub">Часть облигаций без рублёвой оценки</p>{% endif %}
+            {% if valuation_warning %}<p class="section-sub">{{ valuation_warning }}</p>{% endif %}
+            {% if account_compare and not valuation_warning %}<p class="section-sub" id="account-compare">{{ account_compare }}</p>{% endif %}
+          </div>
+          <div class="hero-mini">
+            <div class="mini-card" title="Средняя доходность облигаций к погашению с учётом их стоимости">
+              <p class="eyebrow">К погашению</p>
+              <p class="mini-value num">{% if summary.annual_yield_pct is none %}—{% else %}{{ summary.annual_yield_pct | string | replace('.', ',') }}%{% endif %}{% if summary.annual_yield_pct is not none and market_bench.key_rate %}{% set spread = summary.annual_yield_pct - market_bench.key_rate %}<span class="mini-sub {{ 'up' if spread >= 0 else 'down' }}"> {{ '▲' if spread >= 0 else '▼' }} {{ spread | signed(1) }} к {{ '%g' | format(market_bench.key_rate) }}%</span>{% endif %}</p>
+              {% if summary.annual_yield_pct is not none and summary.yield_coverage < 100 %}<small>Учтено {{ summary.yield_coverage | money(1) }}% по стоимости</small>{% endif %}
+            </div>
+            {% if bybit %}
+            {% set b_bd = bybit.breakdown or {} %}
+            {% set bybit_hint -%}
+              {% if b_bd.get('unified') is not none %}Торговый счёт {{ b_bd.get('unified') }} $ {% endif %}
+              {% if bybit.funding %}Кошелёк {% for item in bybit.funding %}{{ item.amount | money(2) }} {{ item.currency }}{% if not loop.last %}, {% endif %}{% endfor %}{% elif bybit.funding == [] %}Нет фиата{% endif %}
+              {% if bybit.funding_label %} · кошелёк на {{ bybit.funding_label }}{% endif %}
+            {%- endset %}
+            <div class="mini-card bybit-mini" title="Общая оценка активов на основном аккаунте и субаккаунтах Bybit{% if bybit.checked_label %} · оценка на {{ bybit.checked_label }}{% endif %}">
+              <p class="eyebrow">Bybit</p>
+              <p class="mini-value num">{% if bybit.amount is not none %}{{ balance('Bybit, USDT', bybit.amount | money(2), bybit_hint | trim) }}<small> USDT</small>{% endif %}{% if bybit.failed %} <span class="mini-sub">не обновился</span>{% endif %}</p>
+              <div class="bybit-details">
+                {% if b_bd.get('investment') %}<span class="mini-sub">карта {{ balance('Карта Bybit, доллары', b_bd.get('investment') | money(0)) }} $</span>{% endif %}
+                {% if target_card and target_card.crypto_core and target_card.crypto_core.stale_note %}<span class="mini-sub">{{ target_card.crypto_core.stale_note }}</span>
+                {% elif bybit.stale %}<span class="mini-sub">Баланс устарел</span>
+                {% elif bybit.funding_failed %}<span class="mini-sub">Кошелёк не обновился</span>{% endif %}
+              </div>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+        {% if portfolio %}<p class="section-sub">{% if not summary.valuation_complete %}Доли не показаны — оценены не все позиции{% else %}Доли от стоимости бумаг без денег на счёте и шортов{% endif %}</p>{% endif %}
+        <div class="alloc-legend" role="img" aria-label="{% if not summary.valuation_complete %}Состав портфеля в рублях{% else %}Облигации {{ summary.bond_pct }}%{% if summary.equity_value_rub %}, акции {{ summary.equity_pct }}%{% endif %}{% if summary.money_value_rub %}, резерв LQDT {{ summary.money_pct }}%{% endif %}{% if summary.gold_value_rub %}, золото {{ summary.gold_pct }}%{% endif %}{% endif %}">
+          <span class="key"><i class="swatch" style="background:var(--s-bond);"></i>Облигации {% if summary.valuation_complete and summary.bond_pct is not none %}{{ summary.bond_pct }}% · {% endif %}<b>{{ summary.bond_value_rub | money }} ₽</b></span>
+          {% if summary.equity_value_rub %}<span class="key"><i class="swatch" style="background:var(--s-stock);"></i>Акции {% if summary.valuation_complete and summary.equity_pct is not none %}{{ summary.equity_pct }}% · {% endif %}<b>{{ summary.equity_value_rub | money }} ₽</b></span>{% endif %}
+          {% if summary.money_value_rub %}<span class="key"><i class="swatch" style="background:var(--s-other);"></i>Резерв LQDT {% if summary.valuation_complete and summary.money_pct is not none %}{{ summary.money_pct }}% · {% endif %}<b>{{ summary.money_value_rub | money }} ₽</b></span>{% endif %}
+          {% if summary.gold_value_rub %}<span class="key"><i class="swatch" style="background:var(--warn);"></i>Золото {% if summary.valuation_complete and summary.gold_pct is not none %}{{ summary.gold_pct }}% · {% endif %}<b>{{ summary.gold_value_rub | money }} ₽</b></span>{% endif %}
+          {% if cash_rub %}<span class="key" title="Из отчёта ВТБ{% if account_date %} за {{ account_date }}{% endif %}, обновится со следующим отчётом">Деньги · <b>{{ cash_rub | money }} ₽</b></span>{% endif %}
+          {% if shorts.positions %}<span class="key" title="Сколько стоит вернуть бумаги, взятые в шорт, по текущей цене">Шорты · <b>−{{ shorts.value_rub | money }} ₽</b></span>{% endif %}
+        </div>
+      </div>
+      {% if has_iis3 and accounts_view %}
+      <div class="accounts-strip acc-reveal" aria-label="Разбивка по счетам">
+        {% set iis_ns = namespace(badge_shown=false) %}
+        {% for av in accounts_view %}
+        <span class="acc-item" title="{% if av.date_short %}Отчёт от {{ av.date_short }}{% else %}Отчёт не загружался{% endif %}{% if av.lock_until %} · ИИС-3 до {{ av.lock_until }}{% endif %}">
+          <span class="acc-tag {{ 'is-iis3' if av.account_type == 'iis3' else '' }}">{{ av.short_label }}</span>
+          <b class="acc-val num">{% if av.valuation_complete %}{{ balance(av.short_label ~ ', рубли', av.total_rub | money) }} ₽{% else %}Нет оценки{% endif %}</b>
+          <span class="acc-age-dot {{ 'is-stale' if av.freshness == 'stale' else ('is-warn' if av.freshness == 'warn' else '') }}" aria-hidden="true"></span>
+          {% if av.account_type == 'iis3' and iis_limit and not iis_ns.badge_shown %}
+          {% set iis_ns.badge_shown = true %}
+          {% set iis_circ = 65.97 %}
+          {% set iis_off = (iis_circ * (1.0 - (iis_limit.pct / 100.0))) | round(2) %}
+          {% set iis_full_str = (iis_limit.total_rub | money(0)) ~ ' / ' ~ (iis_limit.limit_rub | money(0)) ~ ' ₽' %}
+          {% set iis_title = 'ИИС ' ~ iis_limit.year ~ ': ' ~ iis_full_str ~ ' · ' ~ iis_limit.hint %}
+          <span class="iis-limit-wrap" id="iis-limit-wrap">
+            <span class="iis-limit-ring{{ ' is-full' if iis_limit.limit_reached else '' }}"
+                  title="{{ iis_title }}"
+                  aria-label="Лимит пополнений ИИС-3 за {{ iis_limit.year }} год: {{ iis_full_str }}">
+              <svg class="iis-limit-svg" viewBox="0 0 28 28" aria-hidden="true">
+                {% if iis_limit.limit_reached %}
+                  <circle cx="14" cy="14" r="10.5" fill="rgba(79, 174, 132, .22)" stroke="#4FAE84" stroke-width="2.6"/>
+                  <path d="M 9.6 14.3 L 12.7 17.3 L 18.6 11.3" fill="none" stroke="var(--good-ink)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                {% else %}
+                  <circle cx="14" cy="14" r="10.5" fill="rgba(78, 154, 160, .10)" stroke="rgba(140, 211, 216, .24)" stroke-width="2.6"/>
+                  <circle cx="14" cy="14" r="10.5" fill="none" stroke="var(--iis-ink)" stroke-width="2.6" stroke-linecap="round"
+                          stroke-dasharray="{{ iis_circ }}" stroke-dashoffset="{{ iis_off }}" transform="rotate(-90 14 14)"/>
+                {% endif %}
+              </svg>
+              <span class="iis-limit-val num">{{ iis_limit.year }}{% if not iis_limit.limit_reached %} · {{ iis_limit.pct | round | int }}%{% endif %}</span>
+            </span>
+          </span>
+          {% endif %}
+        </span>
+        {% if not loop.last %}<span class="muted" aria-hidden="true">·</span>{% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
+    {% if target_card %}
+    <!-- Доли по классам активов -->
+    <section class="card" id="target-portfolio">
+      <div class="target-head">
+        <h2 class="section-title">Целевой портфель</h2>
+        {% if target_card.limits %}<button type="button" class="mini-warn" title="Лимиты: {{ target_card.limits | join('; ') }}" aria-label="Лимиты: {{ target_card.limits | join('; ') }}" onclick="setStatus('⚠ ' + this.title, 'warning')">⚠</button>{% endif %}
+      </div>
+      <div class="target-donut-wrap">
+        <svg id="target-donut" class="target-donut-svg" viewBox="0 0 240 240" tabindex="0" role="group" aria-label="Внешнее кольцо — факт, внутреннее — цель. Стрелки переключают категории, Escape возвращает итог"></svg>
+        <button type="button" class="ring-focus" aria-live="polite" aria-atomic="true" title="Следующая категория"></button>
+      </div>
+      <div class="ring-detail" aria-live="polite" aria-atomic="true"></div>
+      <script id="target-card-data" type="application/json">{{ target_card | tojson }}</script>
+    </section>
+    {% endif %}
+
+    <div class="card" id="calendar">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Календарь выплат</h2>
+          <p class="section-sub" id="cal-sub"></p>
+        </div>
+        <div class="cal-switch">
+          <button class="cal-nav" type="button" id="cal-prev" aria-label="Предыдущий месяц"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <span class="cal-title" id="cal-title" aria-live="polite">{{ calendar.title }}</span>
+          <button class="cal-nav" type="button" id="cal-next" aria-label="Следующий месяц"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+          <button class="cal-today" type="button" id="cal-today" hidden>сегодня</button>
+        </div>
+      </div>
+      <div class="cal-head" aria-hidden="true"><div>Пн</div><div>Вт</div><div>Ср</div><div>Чт</div><div>Пт</div><div>Сб</div><div>Вс</div></div>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="cal-total">
+        <span>Всего за месяц: <b class="num" id="cal-total"></b></span>
+        <span>купоны <b class="num" id="cal-coupons"></b> · погашения <b class="num" id="cal-amort"></b></span>
+      </div>
+    </div>
+  </section>
+
+  {% set has_buy = budget_warning or bond_pick or bond_blocked or target_buys or buy_groups %}
+  {% set has_sell = bond_sells or (sell_groups and sell_groups | selectattr('items') | list) %}
+  {% set rotation_note = bond_swap.rotation if bond_swap and bond_swap.rotation and (bond_swap.rotation.unchecked_issuers or bond_swap.rotation.missing_positions or not bond_swap.rotation.buys) else none %}
+
+  {% macro budget_notice(reason) %}
+    {% if reason %}<p class="section-sub">{{ reason }} <button type="button" class="btn btn-quiet btn-sm" onclick="this.disabled=true; postJson('/api/recalculate-purchases', {}, 'Не удалось пересчитать подбор', this).finally(() => this.disabled=false)">Пересчитать подбор</button></p>{% endif %}
+  {% endmacro %}
+  {% macro buy_group_body(grp, is_piggybank=false) %}
+    {{ budget_notice(grp.budget_warning) }}
+    {% if grp.funding_note %}<p class="section-sub muted">{{ grp.funding_note }}</p>{% endif %}
+    {% if grp.previous_coupon_orientation %}
+    <p class="section-sub muted">Прошлый ориентир от {{ grp.previous_coupon_orientation.date_label }} · {{ grp.previous_coupon_orientation.name }}.</p>
+    {% endif %}
+    {% set has_actionable = grp.bond_rows | selectattr('status', 'equalto', 'shown') | rejectattr('only_ceiling') | rejectattr('kind', 'equalto', 'showcase') | rejectattr('is_showcase') | list | length > 0 %}
+    {% if not is_piggybank and grp.bond_rows and not has_actionable %}
+      {% if grp.account_type == 'iis3' %}
+      <p class="section-sub">Ориентир под купоны и пополнения на ИИС-3. Максимум рассчитан без привязки к остатку денег.</p>
+      {% elif grp.available_rub is not none and grp.available_rub < 5000 %}
+      <p class="section-sub">Свободных денег нет — ниже справочный ориентир лучших бумаг (покупать после пополнения или продажи).</p>
+      {% endif %}
+    {% endif %}
+    {% if grp.bond_rows %}
+    <div class="bond-list">{% for p in grp.bond_rows %}{{ bond_row(p, 30, grp.account_type, grp.short_label) }}{% endfor %}</div>
+    {% endif %}
+    {% if grp['target_buys'] %}
+    <div class="bond-list target-buy-list{% if grp.bond_rows %} has-bond-rows{% endif %}">
+      {% for tb in grp['target_buys'] %}
+      <div class="bond-row target-buy-row acc-row-{{ grp.account_type }}">
+        <div class="bond-name">
+          <b title="{{ tb.name }}">{{ tb.name }}</b>
+          <span class="idea-isin"><span class="mark">{{ tb.tag }}</span> {{ tb.secid }} · <span class="mark-why">{{ tb.reason }}</span></span>
+        </div>
+        <div class="bond-num"><span class="bond-lbl">до цели</span><b>≈{{ tb.need_rub | money(0) }} ₽</b></div>
+      </div>
+      {% endfor %}
+    </div>
+    {% elif not grp.bond_rows and not grp.budget_warning %}
+    <p class="section-sub no-buy">Новых покупок по плану пока нет.</p>
+    {% endif %}
+  {% endmacro %}
+
+  {% macro sell_group_body(grp) %}
+    <div class="bond-list">
+      {% for s in grp['items'] %}
+      <div class="bond-row sell-row acc-row-{{ s.account_type or 'broker' }}{% if s.urgent %} is-urgent-row{% endif %}"{% if s.id is not none %} data-id="{{ s.id }}"{% endif %}>
+        <div class="bond-name">
+          <b title="{{ s.name }}">{% if s.urgent %}<span class="urgent-dot" aria-hidden="true"></span>{% endif %}{{ s.name }}</b>
+          <span class="idea-isin"><span class="mark mark-out" title="Агент предлагает продать или заменить эту бумагу">продать</span> {{ s.isin }}{% if s.yield_pct is not none %} · {{ "%.1f" | format(s.yield_pct) }}%{% endif %}{% if s.rating %} · {{ s.rating }}{% endif %}{% if s.reason %} · <span class="mark-why">{{ s.reason }}</span>{% endif %}</span>
+          {% if s.replacement and not valuation_warning %}<span class="mark-why">После продажи купить {{ s.replacement }}</span>{% endif %}
+        </div>
+        <div class="bond-cell num">{% if s.quantity is not none or s.cost_rub %}<i>продать</i><span>{% if s.quantity is not none %}{{ '%g' | format(s.quantity) }} шт.{% endif %}{% if s.quantity is not none and s.cost_rub %} · {% endif %}{% if s.cost_rub %}≈{{ s.cost_rub | money(0) }} ₽{% endif %}</span>{% endif %}</div>
+        <div class="bond-cell num">{% if s.price_limit %}<i>не дешевле</i><span>{{ "%.2f" | format(s.price_limit) }}%</span>{% endif %}</div>
+        <div class="bond-act">
+          {% if s.id is not none %}
+          <button class="btn-decision btn-reject" type="button" onclick="bondPick({{ s.id }}, 'keep', this)" title="Не предлагать эту бумагу {{ s.keep_days }} дней">✕ Оставляю · {{ grp.short_label }}</button>
+          {% elif s.kind == 'regime_eqmx' %}
+          <span class="muted">до бычьего режима</span>
+          {% elif s.kind == 'excess_ofz' %}
+          <span class="muted">до цели</span>
+          {% elif s.kind in ('excess_lqdt_funding', 'bull_lqdt_switch') %}
+          <span class="muted">под покупки</span>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  {% endmacro %}
+
+  {% macro rotation_explanation() %}
+          {% if rotation_note %}
+          <details class="rotation-note">
+            <summary class="muted">Почему нет замен</summary>
+            <p class="section-sub muted">
+              {% if not rotation_note.buys %}В расчёте замен не было проверенных кандидатов на покупку.
+              {% elif not bond_sells and not (sell_groups and sell_groups|selectattr('items')|list) %}Выгодных замен среди проверенных кандидатов не найдено.{% endif %}
+              {% if rotation_note.unchecked_issuers %}Ещё не проверены эмитенты-кандидаты: {{ rotation_note.unchecked_issuers }}.{% endif %}
+              {% if rotation_note.missing_positions %}Мало котировок по {{ rotation_note.missing_positions }} позициям — замену по ним не считал.{% endif %}
+            </p>
+          </details>
+          {% endif %}
+  {% endmacro %}
+  {% set show_broker = not has_iis3 or accounts_view | selectattr('account_type', 'equalto', 'broker') | list %}
+  <div id="account-plan">
+  {% if signal_conflicts %}
+  <div class="banner offer-warning" role="status">
+    <strong>Сигналы расходятся · {{ signal_conflicts | join(', ') }}</strong>
+    <div>Встречные входы приостановлены до пересчёта. Предупреждения о рисках остаются видны.</div>
+  </div>
+  {% endif %}
+  {% for conflict in offer_conflicts %}
+  <div class="banner offer-warning" role="status">
+    <strong>{{ conflict.name or conflict.isin }} · даты оферты расходятся</strong>
+    <div>{{ conflict.dates_labels | join(' и ') }} · {{ conflict.accounts | map(attribute='label') | unique | join(', ') }}. Сверьте дату и окно подачи с брокером.</div>
+  </div>
+  {% endfor %}
+  {% if has_report or has_buy or has_sell %}
+  {% if has_iis3 %}
+  {# Общие объяснения блока: при двух колонках они одни на оба счёта, иначе терялись вместе со старой веткой #}
+  {% if bond_pick %}
+    {% if bond_pick.fns_warning %}<p class="section-sub">⚠ {{ bond_pick.fns_warning }}</p>{% endif %}
+    {% for line in bond_pick.fx_cash_lines or [] %}<p class="section-sub">💱 {{ line }}</p>{% endfor %}
+    {% if bond_pick.note %}<p class="section-sub">{{ bond_pick.note }}</p>{% endif %}
+  {% endif %}
+  {% endif %}
+  {% if reversal_watch_note %}<p class="section-sub">📈 {{ reversal_watch_note }}</p>{% endif %}
+  <div class="accounts-grid">
+    {% if show_broker %}
+    <section class="card account-col" id="bond-pick" data-acc-group="broker">
+      <h2 class="section-title">Брокерский счёт</h2>
+      <div class="account-body" tabindex="0" role="region" aria-label="Сигналы БС">
+        <div class="account-group">
+          <h3 class="account-group-title">Купить</h3>
+          {{ budget_notice(budget_warning) }}
+          {% if has_iis3 %}
+            {% for grp in buy_groups if grp.account_type == 'broker' %}{% if grp.available_rub is not none %}<p class="section-sub">Доступно ≈{{ grp.available_rub | money(0) }} ₽</p>{% endif %}{{ buy_group_body(grp, iis_piggybank is not none) }}{% else %}<p class="section-sub no-buy">Новых покупок по плану пока нет.</p>{% endfor %}
+          {% else %}
+            {% if bond_pick %}
+              {# При ИИС-3 общие строки уже показаны над сеткой — здесь не дублируем (эта ветка ещё работает,
+                 когда групп покупок нет вовсе). #}
+              {% if not has_iis3 %}
+              {% if bond_pick.fns_warning %}<p class="section-sub">⚠ {{ bond_pick.fns_warning }}</p>{% endif %}
+              {% for line in bond_pick.fx_cash_lines or [] %}<p class="section-sub">💱 {{ line }}</p>{% endfor %}
+              {% if bond_pick.funding_note %}<p class="section-sub muted">{{ bond_pick.funding_note }}</p>{% endif %}
+              {% endif %}
+              {% if bond_pick.rows %}
+              <div class="bond-list">{% for p in bond_pick.rows %}{{ bond_row(p, 30) }}{% endfor %}</div>
+              {% elif bond_pick.note and not has_iis3 %}<p class="section-sub">{{ bond_pick.note }}</p>{% endif %}
+            {% endif %}
+            {% if target_buys %}
+            <div class="bond-list target-buy-list{% if bond_pick and bond_pick.rows %} has-bond-rows{% endif %}">
+              {% for tb in target_buys %}
+              <div class="bond-row target-buy-row">
+                <div class="bond-name">
+                  <b title="{{ tb.name }}">{{ tb.name }}</b>
+                  <span class="idea-isin"><span class="mark">{{ tb.tag }}</span> {{ tb.secid }} · <span class="mark-why">{{ tb.reason }}</span></span>
+                </div>
+                <div class="bond-num"><span class="bond-lbl">до цели</span><b>≈{{ tb.need_rub | money(0) }} ₽</b></div>
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+          {% endif %}
+        </div>
+        <div class="account-group">
+          <h3 class="account-group-title">Продать{% if has_iis3 %}{% for grp in sell_groups if grp.account_type == 'broker' %}{% if grp['items'] %} <span class="count">{{ grp['items'] | length }}</span>{% endif %}{% endfor %}{% elif bond_sells %} <span class="count">{{ bond_sells | length }}</span>{% endif %}</h3>
+          {% if has_iis3 %}
+            {% for grp in sell_groups if grp.account_type == 'broker' %}{{ sell_group_body(grp) }}{% else %}<p class="section-sub muted no-sale">Продаж по плану нет.</p>{% endfor %}
+          {% else %}
+            {% if bond_sells %}
+            {% for s in bond_sells %}
+            <div class="bond-row sell-row"{% if s.id is not none %} data-id="{{ s.id }}"{% endif %}>
+              <div class="bond-name">
+                <b title="{{ s.name }}">{{ s.name }}</b>
+                <span class="idea-isin"><span class="mark mark-out" title="Агент предлагает продать или заменить эту бумагу">продать</span> {{ s.isin }}{% if s.yield_pct is not none %} · {{ "%.1f" | format(s.yield_pct) }}%{% endif %}{% if s.rating %} · {{ s.rating }}{% endif %}{% if s.reason %} · <span class="mark-why">{{ s.reason }}</span>{% endif %}</span>
+                {% if s.replacement and not valuation_warning %}<span class="mark-why">После продажи купить {{ s.replacement }}</span>{% endif %}
+              </div>
+              <div class="bond-cell num">{% if s.quantity is not none or s.cost_rub %}<i>продать</i><span>{% if s.quantity is not none %}{{ '%g' | format(s.quantity) }} шт.{% endif %}{% if s.quantity is not none and s.cost_rub %} · {% endif %}{% if s.cost_rub %}≈{{ s.cost_rub | money(0) }} ₽{% endif %}</span>{% endif %}</div>
+              <div class="bond-cell num">{% if s.price_limit %}<i>не дешевле</i><span>{{ "%.2f" | format(s.price_limit) }}%</span>{% endif %}</div>
+              <div class="bond-act">
+                {% if s.id is not none %}
+                <button class="btn-decision btn-reject" type="button" onclick="bondPick({{ s.id }}, 'keep', this)" title="Не предлагать эту бумагу {{ s.keep_days }} дней">✕ Оставляю</button>
+                {% elif s.kind == 'regime_eqmx' %}
+                <span class="muted">до бычьего режима</span>
+                {% elif s.kind == 'excess_ofz' %}
+                <span class="muted">до цели</span>
+                {% elif s.kind in ('excess_lqdt_funding', 'bull_lqdt_switch') %}
+                <span class="muted">под покупки</span>
+                {% endif %}
+              </div>
+            </div>
+            {% endfor %}
+            {% else %}<p class="section-sub muted no-sale">Продаж по плану нет.</p>{% endif %}
+          {% endif %}
+          {{ rotation_explanation() }}
+        </div>
+      </div>
+    </section>
+
+    {% endif %}
+    {% if has_iis3 %}
+    <section class="card account-col" id="bond-sell" data-acc-group="iis3">
+      <h2 class="section-title">Индивидуальный инвестиционный счёт</h2>
+      <div class="account-body" tabindex="0" role="region" aria-label="Сигналы ИИС-3">
+        <div class="account-group">
+          <h3 class="account-group-title">Купить</h3>
+          {% if not show_broker %}{{ budget_notice(budget_warning) }}{% endif %}
+          {% for grp in buy_groups if grp.account_type == 'iis3' %}{% if grp.available_rub is not none %}<p class="section-sub">Доступно ≈{{ grp.available_rub | money(0) }} ₽</p>{% endif %}{{ buy_group_body(grp) }}{% else %}<p class="section-sub no-buy">Новых покупок по плану пока нет.</p>{% endfor %}
+        </div>
+        <div class="account-group">
+          <h3 class="account-group-title">Продать{% for grp in sell_groups if grp.account_type == 'iis3' %}{% if grp['items'] %} <span class="count">{{ grp['items'] | length }}</span>{% endif %}{% endfor %}</h3>
+          {% for grp in sell_groups if grp.account_type == 'iis3' %}{{ sell_group_body(grp) }}{% else %}<p class="section-sub muted no-sale">Продаж по плану нет.</p>{% endfor %}
+        </div>
+        {% if not show_broker %}{{ rotation_explanation() }}{% endif %}
+        {% if iis_transfer_hint %}
+        <details class="iis-transfer-hint">
+          {% set plan = iis_transfer_hint %}
+          {% if plan.is_partial %}
+          <summary>Пополнение ИИС-3 · нужны свежие отчёты</summary>
+          <p class="section-sub">Обновите отчёты БС и ИИС с начала года. До сверки перевод и продажи не рассчитаны.</p>
+          {% else %}
+          <summary>Пополнение ИИС-3 · {% if plan.net_rub %}до ≈{{ plan.net_rub | money(0) }} ₽{% else %}ждём поступлений{% endif %}</summary>
+          <p class="section-sub">До цели {{ plan.year }} года осталось {{ plan.remaining_limit_rub | money(0) }} ₽. Свободно на БС {{ plan.cash_rub | money(2) }} ₽.</p>
+          {% if plan.tax_hold_rub %}<p class="section-sub">По прошлогоднему отчёту ВТБ под налог оставлено {{ plan.tax_hold_rub | money(2) }} ₽. Проверьте, удержал ли его брокер.</p>{% endif %}
+          {% if plan.sell_candidates %}
+          {% if plan.tax_from_sale_rub %}
+          <p class="section-sub">Одна продажа для налога и ИИС-3. Из выручки оставьте {{ plan.tax_from_sale_rub | money(2) }} ₽ под налог.</p>
+          {% else %}
+          <p class="section-sub">Избыток сверх резерва для продажи</p>
+          {% endif %}
+          <ol class="iis-transfer-steps">{% for c in plan.sell_candidates %}
+            <li><b>{{ c.name }}</b> · {{ c.qty }} шт. · ≈{{ c.sell_rub | money(2) }} ₽</li>
+          {% endfor %}</ol>
+          <p class="section-sub">Комиссия и спред ≈{{ plan.sale_cost_rub | money(2) }} ₽.{% if plan.sale_tax_rub %} Налог с прибыли ≈{{ plan.sale_tax_rub | money(2) }} ₽.{% endif %}{% if plan.unknown_tax %} Цена покупки неизвестна, возможный налог с прибыли не вычтен.{% endif %}</p>
+          {% endif %}
+          {% if plan.net_rub %}<p class="section-sub">Проверьте доступную к выводу сумму после удержаний. Перевод через банковский счёт. {{ plan.buy_plan_note }}</p>{% endif %}
+          {% if plan.shortfall_rub %}
+          <p class="section-sub">Останется ≈{{ plan.shortfall_rub | money(0) }} ₽. Дальше направляем купоны и погашения с БС.</p>
+          {% if plan.future_rub is not none %}
+          <p class="section-sub">Прогноз до 20 декабря{% if not plan.schedule_complete %} (календарь неполный){% endif %} · выплаты ≈{{ plan.future_rub | money(0) }} ₽, нехватка ≈{{ plan.gap_rub | money(0) }} ₽.
+          {% if plan.refund_rub and plan.gap_rub %}Если дополнительно внести возврат НДФЛ {{ plan.refund_rub | money(0) }} ₽, останется ≈{{ [0, plan.gap_rub - plan.refund_rub] | max | money(0) }} ₽.{% endif %}</p>
+          {% endif %}{% endif %}
+          {% endif %}
+        </details>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if active_pick_mutes %}
+  <section class="card" id="pick-mutes">
+    <details open>
+      <summary>Бумаги, которые временно не предлагаю <span class="count">{{ active_pick_mutes | length }}</span></summary>
+      <ul class="tax-plan-list">
+        {% for pick in active_pick_mutes %}
+        <li class="tax-plan-row" data-action-row="bond-{{ pick.id }}">
+          <span><b>{{ pick.name }}</b>{% if pick.account_label %} · {{ pick.account_label }}{% endif %}</span>
+          <span class="tax-plan-meta">
+            <span class="muted">до {{ pick.until }}</span>
+            <button type="button" class="btn btn-quiet btn-sm" aria-label="Отменить ограничение для {{ pick.name }}{% if pick.account_label %} · {{ pick.account_label }}{% endif %}" onclick="bondPick({{ pick.id }}, 'cancel', this)">Отменить</button>
+          </span>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+  </section>
+  {% endif %}
+
+  </div>
+  {% if tax and (show_broker or tax.report) %}
+  <!-- Налоги брокерского счёта: только в декабре; под блоками БС / ИИС -->
+  {% macro fmt_qty(q) -%}{%- if (q | float) == ((q | float) | round(0)) -%}{{ q | money(0) }}{%- else -%}{{ ('%.4f' | format(q | float)).rstrip('0').rstrip('.') }}{%- endif -%}{%- endmacro %}
+  {% macro tax_plan_group(title, group_items) %}
+    {% if group_items %}
+    <div class="tax-plan-group">
+      <div class="tax-plan-group-title">{{ title }}</div>
+      <ul class="tax-plan-list">
+        {% for it in group_items %}
+        <li class="tax-plan-row" data-action-row="tax-{{ it.key }}">
+          <span><b>{{ it.name }}</b>{% if it.quantity %} · {% if it.action == 'wash' %}продать {{ fmt_qty(it.sell_qty or it.quantity) }} и купить те же {{ fmt_qty(it.sell_qty or it.quantity) }}{% elif it.partial and it.sell_qty %}продать {{ fmt_qty(it.sell_qty) }} из {{ fmt_qty(it.quantity) }}, без откупа{% else %}продать {{ fmt_qty(it.quantity) }}, без откупа{% endif %}{% endif %}{% if it.note %} <span class="muted">· {{ it.note }}</span>{% endif %}</span>
+          <span class="tax-plan-meta">
+            <span class="num muted">убыток {{ it.loss_rub | money(0) }} ₽{% if it.partial %} (в зачёт {{ it.applied_loss_rub | money(0) }} ₽){% endif %} · экономия ≈<b>{{ it.net_save_rub | money(0) }} ₽</b></span>
+            {% if it.action == 'wash' and it.key %}
+            <button class="btn-decision btn-accept tax-wash-btn" type="button"
+                    data-year="{{ tax.year }}" data-key="{{ it.key }}" data-name="{{ it.name }}"
+                    data-loss="{{ it.loss_rub }}" data-applied="{{ it.applied_loss_rub }}"
+                    onclick="taxWashDone(this, true)" title="Вычеркнуть из плана и пересчитать оставшийся налог">✓ Сделал</button>
+            {% endif %}
+          </span>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  {% endmacro %}
+  {% set tax_done = tax.report and tax.plan is mapping and tax.plan.get('items') == [] and (
+    tax.plan.needed is sameas false or
+    (tax.plan.done_items and (tax.plan.remaining_base_rub == 0 or tax.plan.tax_after_rub == 0)) or
+    (tax.plan.cost_unknown is sameas false and not valuation_warning and quote_coverage.complete is sameas true)) %}
+  <section class="card is-folded" id="tax" data-year="{{ tax.year }}" data-archived="{{ 'true' if tax_done else 'false' }}"{% if tax_done %} hidden{% endif %}>
+    <div class="tax-head">
+      <h2 class="section-title">Налог за {{ tax.year }}</h2>
+      <p class="tax-brief num">
+        {% if tax.report %}
+          {% set has_post_wash = tax.plan and tax.plan.needed and tax.plan.done_items and (tax.plan.done_tax_save_rub or 0) > 0 and not tax.plan['items'] %}
+          {% if has_post_wash %}
+            <span title="С учётом отмеченных продаж до обновления налогового отчёта ВТБ">{% if tax.plan.pay_after_rub > 0 %}к уплате ≈<b>{{ tax.plan.pay_after_rub | money(0) }} ₽</b>{% elif tax.plan.refund_after_rub > 0 %}к возврату ≈<b>{{ tax.plan.refund_after_rub | money(0) }} ₽</b>{% else %}налог ≈<b>0 ₽</b>{% endif %}</span>
+          {% else %}
+            {% if tax.report.tax_to_pay_rub > 0 %}к уплате <b>{{ tax.report.tax_to_pay_rub | money(0) }} ₽</b>
+            {% elif tax.report.tax_to_refund_rub > 0 %}к возврату <b>{{ tax.report.tax_to_refund_rub | money(0) }} ₽</b>
+            {% else %}налог <b>0 ₽</b>{% endif %}
+          {% endif %}
+          {% if tax.plan and tax.plan.needed and tax.plan['items'] %} · экономия ≈<b>{{ tax.plan.est_net_save_rub | money(0) }} ₽</b>{% endif %}
+          {% if tax.plan and tax.plan.needed and tax.plan.cost_unknown and not tax_done %} · нет цен покупки{% elif tax.plan and tax.plan['items'] %} · до <b>{{ tax.last_sale }}</b>{% endif %}
+        {% else %}
+          срок до <b>{{ tax.last_sale }}</b>{% if tax.losers %} · в минусе {{ tax.losers | length }} бум.{% else %} · загрузите отчёт ВТБ{% endif %}
+        {% endif %}
+      </p>
+      <div class="tax-actions">
+        <button id="btn-tax-upload" class="btn btn-quiet btn-sm" type="button" onclick="document.getElementById('tax-file-input').click()">
+          {{ 'Обновить налоговый отчёт' if tax.report else 'Загрузить налоговый отчёт ВТБ' }}
+        </button>
+        <button id="tax-toggle" class="btn btn-quiet btn-sm" type="button" aria-expanded="false" aria-controls="tax-body">Показать</button>
+      </div>
+      <input type="file" id="tax-file-input" accept=".xlsx" hidden onchange="uploadTaxReport(this)">
+    </div>
+    <div id="tax-body" class="tax-body">
+      <p class="section-sub">Только брокерский счёт, ИИС не трогаем. Последний день продажи, чтобы она попала в этот год: <b>{{ tax.last_sale }}</b></p>
+    {% if tax.report %}
+      <p class="section-sub">
+        Отчёт ВТБ по <b>{{ tax.report.period_end_ddmm or tax.report.period_end }}</b>:
+        база <b>{{ tax.report.taxable_base_rub | money(0) }} ₽</b> ·
+        начислено <b>{{ tax.report.tax_accrued_rub | money(0) }} ₽</b> ·
+        удержано <b>{{ tax.report.tax_paid_rub | money(0) }} ₽</b>{% if tax.report.tax_to_refund_rub > 0 %} ·
+        к возврату <b>{{ tax.report.tax_to_refund_rub | money(0) }} ₽</b>{% endif %}{% if tax.report.tax_to_pay_rub > 0 %} ·
+        к уплате <b>{{ tax.report.tax_to_pay_rub | money(0) }} ₽</b>{% endif %}
+      </p>
+      {% if tax.plan and tax.plan.needed and (tax.plan['items'] or tax.plan.done_items or tax.plan.skipped_ldv) %}
+        {% if tax.plan['items'] %}
+        <p class="section-sub">
+          <b>План действий:</b> зачесть <b>{{ tax.plan.covered_loss_rub | money(0) }} ₽</b> убытков →
+          экономия налога ≈<b>{{ tax.plan.est_tax_save_rub | money(0) }} ₽</b>,
+          комиссия ≈{{ tax.plan.est_fee_rub | money(0) }} ₽,
+          чистая экономия ≈<b>{{ tax.plan.est_net_save_rub | money(0) }} ₽</b>{% if tax.plan.refund_after_rub > 0 %}
+          (к возврату станет ≈{{ tax.plan.refund_after_rub | money(0) }} ₽){% elif tax.plan.pay_after_rub > 0 %}
+          (к уплате останется ≈{{ tax.plan.pay_after_rub | money(0) }} ₽){% endif %}.
+        </p>
+        {{ tax_plan_group('Продать без откупа', tax.plan['items'] | selectattr('action', 'equalto', 'sell_only') | list) }}
+        {{ tax_plan_group('Продать и купить обратно', tax.plan['items'] | selectattr('action', 'equalto', 'wash') | list) }}
+        {% elif tax.plan.done_items %}
+          {% if (tax.plan.done_applied_loss_rub or 0) > 0 %}
+          <p class="section-sub">
+            <b>После отмеченных продаж:</b> зачтено ≈<b>{{ tax.plan.done_applied_loss_rub | money(0) }} ₽</b> убытков
+            (экономия налога ≈<b>{{ tax.plan.done_tax_save_rub | money(0) }} ₽</b>) →
+            {% if tax.plan.refund_after_rub > 0 %}к возврату станет ≈<b>{{ tax.plan.refund_after_rub | money(0) }} ₽</b>
+            {% elif tax.plan.pay_after_rub > 0 %}к уплате останется ≈<b>{{ tax.plan.pay_after_rub | money(0) }} ₽</b>
+            {% else %}налог станет ≈<b>0 ₽</b>{% endif %}.
+          </p>
+          {% else %}
+          <p class="section-sub">Отмеченные продажи уже учтены в загруженном отчёте ВТБ — дополнительных продаж не требуется.</p>
+          {% endif %}
+        {% else %}
+        <p class="section-sub">Подходящих бумаг для продажи сейчас нет: кандидаты на откуп сохранены ради близкой ЛДВ.</p>
+        {% endif %}
+        {% if tax.plan.done_items %}
+        <div class="tax-plan-group tax-plan-done">
+          <div class="tax-plan-group-title">Уже выполнено (продать и купить обратно)</div>
+          <ul class="tax-plan-list">
+            {% for d in tax.plan.done_items %}
+            <li class="tax-plan-row is-done" data-action-row="tax-{{ d.key }}">
+              <span><b>{{ d.name }}</b> · отмечено как выполнено</span>
+              <span class="tax-plan-meta">
+                {% if d.after_report is defined and not d.after_report %}
+                <span class="num muted">уже учтено в отчёте ВТБ</span>
+                {% else %}
+                <span class="num muted">в зачёт ≈{{ (d.effective_applied_loss_rub if d.effective_applied_loss_rub is defined else d.applied_loss_rub) | money(0) }} ₽</span>
+                {% endif %}
+                <button class="btn-decision btn-reject tax-wash-btn" type="button"
+                        data-year="{{ tax.year }}" data-key="{{ d.key }}" data-name="{{ d.name }}"
+                        onclick="taxWashDone(this, false)" title="Вернуть бумагу обратно в план">↩ Отменить</button>
+              </span>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if tax.plan.skipped_ldv %}
+        <p class="section-sub muted">Пропущено ради ЛДВ (&lt;6 мес.): {% for s in tax.plan.skipped_ldv %}<b>{{ s.name }}</b> ({{ s.label }}){{ ', ' if not loop.last }}{% endfor %}.</p>
+        {% endif %}
+        <p class="section-sub muted">По бумагам (акциям и дисконтным облигациям), которые планируете держать 3+ года, помните про льготу долгого владения (ЛДВ): продажа обнулит срок.</p>
+      {% elif tax.plan and not tax.plan.needed %}
+        <p class="section-sub">Налог за {{ tax.year }} уже 0 ₽ — продавать ничего не нужно.</p>
+      {% elif tax.plan and tax.plan.cost_unknown %}
+        <p class="section-sub">Цены входа нет, план зачёта не строю. Убыток считается от цены вашей покупки — её видно в приложении ВТБ.</p>
+      {% else %}
+        <p class="section-sub">Подходящих бумаг в минусе с чистой экономией от 100 ₽ сейчас не найдено.</p>
+      {% endif %}
+    {% else %}
+      <p class="section-sub">Загрузите сводный налоговый отчёт ВТБ (.xlsx), чтобы получить конкретный план продаж по портфелю.</p>
+      {% if tax.losers %}
+        <p class="section-sub">{% if tax.snapshot_date %}В минусе от цены входа (снимок {{ tax.snapshot_date }}, по облигациям без учёта купонов):{% else %}Подешевели с начала года (убыток ли это у вас — зависит от цены покупки, её видно в ВТБ):{% endif %}
+          {% for r in tax.losers[:15] %}{{ r.name }} {{ r.pct | signed(0) }}% (≈{{ r.loss_rub | money(0) }} ₽){{ ', ' if not loop.last }}{% endfor %}</p>
+      {% endif %}
+    {% endif %}
+    <details>
+      <summary>Как это работает</summary>
+      <p class="section-sub">1. С прибыли от продажи бумаг за год ВТБ сам удержит налог 13% (15% с части дохода больше 2,4 млн ₽) — после окончания года или при выводе денег. Сколько выходит — видно в приложении ВТБ, раздел налогов.</p>
+      <p class="section-sub">2. Если налог больше нуля, а какая-то бумага сейчас дешевле, чем вы её купили, её можно продать и в тот же день купить обратно. Бумаги остаются у вас, а убыток уменьшает прибыль за год — и налог. Комиссия ~0,2% с круга (0,1% за сторону), так что имеет смысл, когда убыток заметно больше.</p>
+      <p class="section-sub">3. Не трогайте бумаги, которые держите почти 3 года: после 3 лет прибыль по ним без налога (льгота долгого владения, до 3 млн ₽ за каждый год владения), а продажа обнулит этот срок.</p>
+      <p class="section-sub">4. Дивиденды облагаются отдельно и убытки от продажи их не уменьшают, а купоны по облигациям входят в общую базу вместе с продажей бумаг (убыток уменьшает и налог с купонов). Если налог за год 0 ₽ — делать ничего не нужно.</p>
+    </details>
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- Советы агента: сначала тревоги по своим бумагам -->
+  {% if market_ideas or alerts %}
+  <section class="boards">
+    {% if market_ideas %}
+    <div class="card" id="market-ideas">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Идеи рынка <span class="count">{{ market_ideas | length }}</span></h2>
+          <p class="section-sub">Только сильные: проверенные сигналы или уверенность нейросети от 65%</p>
+        </div>
+      </div>
+      <div class="board-list cols" id="market-list">
+        {% for idea in market_ideas %}{{ idea_card(idea) }}{% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if alerts %}
+    <div class="card attention has-alerts" id="portfolio-alerts">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Требует внимания <span class="count hot">{{ alerts | length }}</span></h2>
+          <p class="section-sub">Риски и события по бумагам вашего портфеля</p>
+        </div>
+      </div>
+      <div class="board-list cols" id="alerts-list">
+        {% for idea in alerts %}{{ idea_card(idea) }}{% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <!-- Мои сделки (на всю ширину под «Требует внимания») -->
+  {% set tv = namespace(rows=[]) %}
+  {% for t in trades if t.status == 'open' or (t.status == 'closed' and (t.basis == 'unclear' or t.exit_basis in ('assumed', 'unclear'))) %}
+    {% set tv.rows = tv.rows + [t] %}
+  {% endfor %}
+  {% if tv.rows or shorts.positions or (assumed and assumed.nag) %}
+  <section class="card" id="trades">
+    <div class="section-head" style="margin-bottom:4px; align-items:center;">
+      <h2 class="section-title" title="Считаю, что вы следуете сигналам; отчёт ВТБ подтвердит или поправит. Когда выходить, подскажу в Telegram">Мои сделки <span class="count">{{ (tv.rows | selectattr('status', 'equalto', 'open') | list | length) + (shorts.positions | length) }}</span></h2>
+      {% if trade_summary.closed %}
+        <p class="trade-sum">
+          Закрыто {{ trade_summary.closed }}, в плюс {{ trade_summary.wins }}: в среднем <b>{{ trade_summary.avg_result_pct | signed(1) }}%</b>
+          {% if trade_summary.avg_bonds_pct is not none %} · облигации за то же время дали бы {{ trade_summary.avg_bonds_pct | signed(1) }}%{% endif %}
+        </p>
+      {% endif %}
+    </div>
+    {% if assumed and assumed.nag %}
+      <p class="assume-nag">Сделок, которые ждут подтверждения: {{ assumed.waiting }}. Загрузите свежий отчёт ВТБ — я сверю сам, вбивать ничего не нужно.</p>
+    {% endif %}
+    {% if assumed and assumed.last_lines %}
+      <details class="assume-last"><summary>Что показал последний отчёт ({{ assumed.last_lines | length }})</summary>
+        {% for line in assumed.last_lines %}<div>{{ line }}</div>{% endfor %}
+      </details>
+    {% endif %}
+    {% if tv.rows or shorts.positions %}
+    <div class="trades-scroll">
+    {% for t in tv.rows %}
+      {% set closed = t.status == 'closed' %}
+      {% set is_bond = t.sec_type in ('bond', 'eurobond') %}
+      {% set basis = t.basis or 'manual' %}
+      {% set gone = basis in ('declined', 'not_seen') %}
+      {% set exit_waits = closed and not gone and t.exit_basis in ('assumed', 'unclear') %}
+      <div data-action-row="trade-{{ t.id }}" class="trade {{ 'is-buy' if t.direction > 0 else 'is-sell' }}{% if closed %} is-closed{% endif %}">
+        <div class="trade-name">
+          <div class="trade-title-row">
+            <span class="action">{{ '▲ Лонг' if t.direction > 0 else '▼ Шорт' }}</span>
+            <b title="{{ t.name }}">{{ t.name }}</b>
+            {% if basis == 'assumed' %}<span class="basis wait" title="Считаю, что вы последовали сигналу. Штуки и цена — из сигнала; свежий отчёт ВТБ подтвердит или поправит">ждёт отчёта ВТБ</span>
+            {% elif basis == 'not_seen' %}<span class="basis off" title="В отчёте ВТБ этой бумаги не оказалось. Если купите позже — следующий отчёт вернёт сделку">в отчёте не видно</span>
+            {% elif basis == 'declined' %}<span class="basis off">не покупал</span>
+            {% elif basis == 'unclear' %}<span class="basis wait" title="{{ t.note or '' }}. Если сделка была — впишите цифры в «Исправить»">отчёт сделку не увидел</span>
+            {% elif exit_waits %}<span class="basis wait" title="{{ 'Цена продажи неизвестна — впишите её в «Исправить» или нажмите «Не продавал»' if t.exit_basis == 'unclear' else ('Условная цена до загрузки отчёта ВТБ' if t.exit_price_src == 'estimated' else '') }}">{{ 'выход не подтверждён' if t.exit_basis == 'unclear' else ('оценка до отчёта' if t.exit_price_src == 'estimated' else 'выход ждёт отчёта ВТБ') }}</span>{% endif %}
+          </div>
+          <span class="idea-isin">{{ t.isin }}</span>
+        </div>
+        <div class="trade-cell num"><i>{{ 'Вход' if t.direction > 0 else 'Продажа' }}{% if is_bond %}, % ном.{% endif %}</i>{{ t.entry_price | round(4) }}</div>
+        <div class="trade-cell num opt"><i>{{ 'Выход' if closed else 'Сейчас' }}</i>{{ "%.2f" | format(t.price_now) }}</div>
+        <div class="trade-cell num{% if closed %} opt{% endif %}"><i>Бумаг{% if t.amount_rub %} · ≈{{ t.amount_rub | money }} ₽{% endif %}</i>{{ '%g' | format(t.quantity) if t.quantity else '—' }}</div>
+        <div class="trade-cell result num {{ 'up' if t.result_pct > 0 else ('down' if t.result_pct < 0 else '') }}"><i>Результат</i>{% if gone %}—{% else %}{{ t.result_pct | signed(1) }}%{% if t.result_rub is not none %} · {{ t.result_rub | signed(0) }} ₽{% endif %}{% endif %}</div>
+        <div class="trade-cell num opt"><i>Рынок</i>{{ (t.market_pct | signed(1)) ~ '%' if t.market_pct is not none else '—' }}</div>
+        <div class="trade-cell opt"><i>{{ 'Держал' if closed else 'До срока' }}</i>{{ t.days if closed else (t.days_left if t.days_left is not none else '—') }} дн.</div>
+        <div class="trade-btn">
+          {% if basis == 'assumed' and not closed %}
+            <button class="btn-decision btn-reject" type="button" onclick="tradeAct({{ t.id }}, 'decline', this)" title="Не стал {{ 'покупать' if t.direction > 0 else 'открывать шорт' }} — агент снимет сделку и не будет по ней писать">{{ 'Не покупал' if t.direction > 0 else 'Не шортил' }}</button>
+          {% elif exit_waits or (closed and basis == 'assumed' and t.exit_basis == 'assumed') %}
+            <button class="btn-decision btn-reject" type="button" onclick="tradeAct({{ t.id }}, 'not-sold', this)" title="Бумага ещё у вас — сделка снова станет открытой">{{ 'Не продавал' if t.direction > 0 else 'Не откупал' }}</button>
+          {% elif closed %}
+            <span class="muted" style="font-size:13px;">{{ 'снята' if gone else 'закрыта' }}</span>
+          {% else %}
+            <button class="btn-decision btn-reject" type="button" onclick="closeTrade({{ t.id }}, this)" title="Вы вышли из сделки в ВТБ. Цену возьму биржевую, отчёт ВТБ уточнит">Закрыл</button>
+          {% endif %}
+        </div>
+        {# «Исправить» — только когда отчёт сделку не увидел; в остальных случаях цифры даёт отчёт #}
+        {% if not gone and (basis == 'unclear' or t.exit_basis == 'unclear') %}
+        <details class="fix trade-fix"><summary title="Было не так — вписать свои цифры из ВТБ. Необязательно">Исправить</summary>
+          <label><i>{{ 'Купил' if t.direction > 0 else 'Продал' }} по{% if is_bond %}, % ном.{% endif %}</i><input class="size-input num" type="text" inputmode="decimal" value="{{ t.entry_price | round(4) }}" data-ref="{{ t.entry_price }}" data-bond="{{ 1 if is_bond else 0 }}" title="Цена, по которой вы на самом деле {{ 'купили' if t.direction > 0 else 'продали' }} в ВТБ{% if is_bond %} — в процентах от номинала, как в стакане{% endif %}" onchange="setTradePrice({{ t.id }}, 'entry_price', this)"></label>
+          {% if closed %}
+          <label><i>{{ 'Продал' if t.direction > 0 else 'Откупил' }} по</i><input class="size-input num" type="text" inputmode="decimal" value="{{ t.price_now | round(4) }}" data-ref="{{ t.price_now }}" data-bond="{{ 1 if is_bond else 0 }}" title="Цена, по которой вы на самом деле {{ 'продали' if t.direction > 0 else 'откупили' }} в ВТБ{% if is_bond %} — в процентах от номинала{% endif %}" onchange="setTradePrice({{ t.id }}, 'exit_price', this)"></label>
+          {% endif %}
+          <label><i>Бумаг</i><input class="size-input num" type="number" min="0" step="any" inputmode="decimal" value="{{ '%g' | format(t.quantity) if t.quantity else '' }}" placeholder="вписать"{% if closed %} disabled{% endif %} title="Сколько бумаг в сделке. Сумму агент посчитает сам" onchange="setTradeSize({{ t.id }}, this.value, this)"></label>
+        </details>
+        {% endif %}
+      </div>
+    {% endfor %}
+    {% for s in shorts.positions %}
+      <div data-action-row="short-{{ s.isin }}" class="trade is-sell">
+        <div class="trade-name">
+          <div class="trade-title-row"><span class="action">▼ Шорт</span><b title="{{ s.name }}">{{ s.name }}</b></div>
+          <span class="idea-isin">{{ s.isin }} · из отчёта ВТБ</span>
+          {% if s.entry_warning %}<span class="mark-why">{{ s.entry_warning }}</span>{% endif %}
+          {% if s.price_stale %}<span class="mark-why">Текущая цена не подтверждена{% if s.price_label %} · {{ s.price_label }}{% endif %}</span>{% endif %}
+        </div>
+        <label class="trade-cell"><i>Продал по</i><input class="size-input num" type="text" inputmode="decimal" value="{{ '%g' | format(s.entry_price) if s.entry_price else '' }}" placeholder="вписать" title="Цена, по которой вы продали бумагу в шорт. Без неё агент не посчитает результат и не подскажет выход" data-isin="{{ s.isin }}" onchange="setShortEntry(this.dataset.isin, this.value, this)"></label>
+        <div class="trade-cell num opt"><i>Сейчас</i>{{ "%.2f" | format(s.price_now) }}</div>
+        <div class="trade-cell num"><i>Бумаг</i>{{ '%g' | format(s.qty) }}</div>
+        <div class="trade-cell result num {{ 'up' if (s.result_rub or 0) > 0 else ('down' if (s.result_rub or 0) < 0 else '') }}"><i>Результат</i>{% if s.result_rub is not none %}{{ s.result_pct | signed(1) }}% · {{ s.result_rub | signed(0) }} ₽{% else %}—{% endif %}</div>
+        <div class="trade-cell num opt"><i>Вернуть на</i>{{ s.value_rub | money }} ₽</div>
+        <div class="trade-cell opt muted"><i>Срок</i>до закрытия</div>
+        <div class="trade-btn"></div>
+      </div>
+    {% endfor %}
+    </div>
+    {% endif %}
+    {% if shorts.positions %}
+      <p class="trade-hint" style="margin-top:6px; padding-top:6px; border-top:1px solid var(--hairline); font-size:12px;">
+        Плата за шорты: {% if shorts.fee_last %}<b>{{ shorts.fee_last.amount_rub | money(2) }} ₽</b> списано за {{ short_fee_date }}, всего по отчётам {{ shorts.fee_total | money(2) }} ₽ · {% endif %}оценка сверху — до {{ shorts.fee_day_estimate | money(0) }} ₽ в день.
+        В выходные плата копится, а если по бумаге будут дивиденды — их спишут с вас.
+      </p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <!-- Состав портфеля (на всю ширину над «Проверкой идей») -->
+  <section class="card collapsed" id="portfolio-block">
+    <div class="section-head" style="margin-bottom:0;">
+      <div>
+        <h2 class="section-title">Состав портфеля <span class="count">{{ portfolio | length }}</span></h2>
+        <p class="section-sub">Цены отчёта ВТБ и живые цены МосБиржи</p>
+      </div>
+      <div class="toolbar">
+        {% if has_iis3 %}
+        <div class="chips" id="acc-chips" role="group" aria-label="Счёт в составе портфеля">
+          <button class="chip chip-acc" type="button" data-acc="all" aria-pressed="true">Все счета</button>
+          <button class="chip chip-acc" type="button" data-acc="broker" aria-pressed="false">БС</button>
+          <button class="chip chip-acc" type="button" data-acc="iis3" aria-pressed="false">ИИС-3</button>
+        </div>
+        {% endif %}
+        <div class="chips" role="group" aria-label="Фильтр бумаг">
+          <button class="chip" type="button" data-filter="all" aria-pressed="true">Все</button>
+          <button class="chip" type="button" data-filter="stock" aria-pressed="false">Акции</button>
+          <button class="chip" type="button" data-filter="bond" aria-pressed="false">Облигации</button>
+        </div>
+        <input type="search" id="search-input" class="search" placeholder="Название, тикер или ISIN" aria-label="Поиск по портфелю">
+        <button id="portfolio-toggle" aria-label="Показать состав портфеля" class="btn btn-quiet btn-sm" type="button" aria-expanded="false">Показать</button>
+      </div>
+    </div>
+    <div class="portfolio-collapse">
+      <div class="portfolio-collapse-inner">
+        <div class="table-wrap">
+          <table id="portfolio-table">
+            <thead>
+              <tr>
+                <th>Название</th><th title="Самый низкий из рейтингов агентств">Рейтинг</th><th class="r">Кол-во</th><th class="r">Отчёт</th><th class="r">Сейчас</th><th class="r">За день</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% set ns = namespace(cur_acc=None) %}
+              {% for item in portfolio %}
+              {% set acc_id = item.account_id or 'default_broker' %}
+              {% set acc_type = item.account_type or 'broker' %}
+              {% set acc_label = item.account_label or ('ИИС-3' if acc_type == 'iis3' else 'БС') %}
+              {% if has_iis3 and acc_id != ns.cur_acc %}
+                {% set ns.cur_acc = acc_id %}
+                <tr class="acc-group-row{{ ' is-iis3' if acc_type == 'iis3' else '' }}" data-acc="{{ acc_type }}"><td colspan="6">{{ acc_label }}</td></tr>
+              {% endif %}
+              {% set isin_u = (item.isin or '') | upper %}
+              {% set coverage = quote_coverage | default({}, true) %}
+              {% set ended = isin_u in (coverage.get('ended') or {}) %}
+              {% set missing_quote = isin_u in (coverage.get('missing') or []) %}
+              {% set live = none if ended or missing_quote else item.live_price %}
+              {% set chg = none if ended or missing_quote else item.price_change_pct %}
+              {% set mk = (bond_marks.by_account.get(acc_id ~ ':' ~ isin_u) if bond_marks.by_account is defined else bond_marks.rows.get(isin_u)) %}
+              {% set show_ldv = acc_type == 'broker' %}
+              <tr{% if has_iis3 %} class="acc-row-{{ acc_type }}"{% endif %} data-action-row="portfolio-{{ item.account_id }}-{{ item.isin or item.secid }}" data-acc="{{ acc_type }}" data-type="{{ item.sec_type }}" data-name="{{ (item.name or '') | lower }}" data-isin="{{ (item.isin or '') | lower }}" data-secid="{{ (item.secid or '') | lower }}" data-live="{{ live or '' }}">
+                <td class="name"><button type="button" class="dossier-link" data-isin="{{ item.isin or '' }}" data-secid="{{ item.secid or '' }}" title="Открыть дело эмитента">{{ item.name }}</button>
+                  <div class="cell-sub"><i class="swatch" style="background:{{ 'var(--s-stock)' if item.sec_type == 'stock' else 'var(--s-bond)' }};"></i><span class="num">{{ item.isin }}</span>{% if has_iis3 %}<span class="acc-badge acc-badge-{{ acc_type }}">{{ 'ИИС-3' if acc_type == 'iis3' else 'БС' }}</span>{% endif %}{% if show_ldv and mk and not mk.ldv and mk.ldv_editable %} <button type="button" class="ldv-add" data-isin="{{ item.isin or '' }}" data-name="{{ item.name or item.isin or '' }}" data-date="" title="Задать дату покупки для расчёта 3-летней ЛДВ" onclick="setLdvDate(this)">+ ЛДВ</button>{% endif %}</div>
+                  {% if ended %}
+                    <div class="cell-sub">Торги завершены · {% if item.live_price %}последняя цена <span class="num">{{ "%.2f" | format(item.live_price) }}</span>{% elif item.report_price or item.value_rub %}оценка из отчёта{% else %}нет оценки{% endif %}</div>
+                  {% elif missing_quote %}
+                    <div class="cell-sub">Цена не обновлена</div>
+                  {% endif %}
+                  {% if mk and (mk.low or mk.risk or (show_ldv and mk.ldv)) %}
+                  <div class="marks">
+                    {% if mk.low %}<span class="mark mark-low" title="Новые такие не покупаю; продать подскажу, только если замена заметно выгоднее">{{ mk.low }}</span>{% endif %}
+                    {% if mk.risk %}<span class="mark mark-low" title="Новые такие не покупаю; продавать по этой метке не советую — просто имей в виду">риск дефолта</span><span class="mark-why">{{ mk.risk.reason }}</span>{% endif %}
+                    {% if show_ldv and mk.ldv %}<button type="button" class="mark {{ 'mark-ldv-ok' if mk.ldv.status == 'active' else ('mark-ldv-soon' if mk.ldv.status == 'soon' else 'mark-ldv') }} ldv-btn" data-isin="{{ item.isin or '' }}" data-name="{{ item.name or item.isin or '' }}" data-date="{{ mk.ldv.buy_date or '' }}" title="{{ mk.ldv.tooltip }} · нажмите, чтобы изменить дату" onclick="setLdvDate(this)">{{ mk.ldv.label }}</button>{% endif %}
+                  </div>
+                  {% endif %}
+                </td>
+                {% set rate = ratings.get(item.isin) %}
+                <td class="muted" {% if rate and rate.rating in rating_scale %}data-rank="{{ rating_scale.index(rate.rating) }}"{% endif %} {% if rate %}title="{{ rate.details or '' }}{% if rate.avg_turnover_rub is not none %} · оборот в день {{ rate.avg_turnover_rub | money }} ₽{% endif %}"{% endif %}>{{ rate.rating if rate and rate.rating else '—' }}</td>
+                <td class="r num">{{ item.quantity | money }}</td>
+                <td class="r num">{{ "%.2f" | format(item.report_price) if item.report_price else '—' }}</td>
+                <td class="r num">{{ "%.2f" | format(live) if live else '—' }}{% if item.currency and item.currency not in ('RUB', 'RUR') %}<span class="cur-tag">{{ item.currency }}</span>{% endif %}</td>
+                <td class="r num {{ 'chg-up' if (chg or 0) > 0 else ('chg-down' if (chg or 0) < 0 else 'muted') }}">
+                  {% if chg is not none %}{{ '▲' if chg > 0 else ('▼' if chg < 0 else '') }} {{ chg | signed }}%{% else %}—{% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note" id="table-note"></p>
+      </div>
+    </div>
+    {% set top_issuer = (risk.rows | selectattr('title', 'equalto', 'Крупнейший эмитент') | list | first) if (risk and risk.rows) else none %}
+    {% if top_issuer %}
+      <div class="muted" id="top-issuer-line" style="font-size:12px; margin-top:8px;">Крупнейший эмитент: {{ top_issuer.value }} — {{ top_issuer.note }}</div>
+    {% endif %}
+  </section>
+
+  {% if llm_cost.month.calls or llm_balances %}
+  <footer class="site-footer">
+  {% if llm_cost.month.calls %}
+    <p class="site-foot">Нейросети: {{ llm_cost.month.cost_rub | money(2) }} ₽ за {{ month_name | lower }} · {{ llm_cost.today.cost_rub | money(2) }} ₽ сегодня</p>
+  {% endif %}
+  {% if llm_balances %}
+    <p class="site-foot api-balances">
+      <strong>Балансы API</strong>
+      {% for balance in llm_balances %}
+        <span class="api-balance">
+          <strong>{{ balance.label }}
+            {% if balance.renew_token %}<span class="api-balance-renew">Обновить токен</span>{% endif %}
+            {% for item in balance.amounts %}
+              <span class="api-balance-amount">{{ item.amount | money(2) }}&nbsp;{{ item.currency }}</span>{% if not loop.last %} / {% endif %}
+            {% endfor %}
+          </strong>
+          <span class="api-balance-meta">
+            {% if balance.estimated %}расчётный{% if balance.checked_at %} · {% endif %}{% endif %}
+            {% if balance.checked_at %}<time datetime="{{ balance.checked_at }}">{{ balance.checked_label }}</time>{% endif %}
+            {% if not balance.renew_token %}
+              {% if balance.failed %}{{ ' · не обновился' if balance.amounts else 'недоступен' }}{% elif not balance.amounts %}ждём обновления{% endif %}
+              {% if balance.token_days is defined and balance.token_days is not none %} · до конца токена {{ balance.token_days }} дн.{% endif %}
+            {% endif %}
+          </span>
+        </span>
+      {% endfor %}
+    </p>
+  {% endif %}
+  </footer>
+  {% endif %}
+
+  {% include 'reports.html' %}
+
+  <!-- Дело эмитента: открывается по клику на бумагу портфеля (без LLM и сети) -->
+  <dialog id="dossier-dialog" class="text-dialog" aria-labelledby="dossier-title">
+    <h2 class="section-title" id="dossier-title">Дело эмитента</h2>
+    <div id="dossier-body" class="journal-text" style="white-space: normal;">Загрузка…</div>
+    <div class="dialog-actions">
+      <button class="btn btn-quiet" type="button" onclick="document.getElementById('dossier-dialog').close()">Закрыть</button>
+    </div>
+  </dialog>
+</div>
+
+<script>{% include 'desk.js' %}</script>
+<script>{% include 'scheme.js' %}</script>
+<script>
+  // ── Фоновая классическая музыка (папка music/, громкость piano, случайный трек)
+  (() => {
+    const dataEl = document.getElementById('music-data');
+    const audio = document.getElementById('bg-music');
+    const btn = document.getElementById('btn-music');
+    if (!dataEl || !audio || !btn) {
+      window.toggleMusic = () => {};
+      return;
+    }
+    let tracks = [];
+    try { tracks = JSON.parse(dataEl.textContent) || []; } catch (e) { tracks = []; }
+    if (!tracks.length) {
+      window.toggleMusic = () => {};
+      return;
+    }
+
+    const MUSIC_VOLUME = 0.14;
+    const MUSIC_STORAGE_KEY = 'autemn-music';
+    const MUSIC_LAST_KEY = 'autemn-music-last';
+
+    let current = null;
+    let loadedUrl = null;
+    let isUiPlaying = false;
+    let wantOn = true;
+    try { wantOn = localStorage.getItem(MUSIC_STORAGE_KEY) !== '0'; } catch (e) {}
+
+    let fadeTimer = null;
+    let nextTrackTimer = null;
+    let gestureArmed = false;
+    const blobCache = {};
+    const triedBlob = new Set();
+
+    function pickRandomTrack(excludeFile) {
+      if (tracks.length === 1) return tracks[0];
+      const pool = excludeFile ? tracks.filter(t => t.file !== excludeFile) : tracks;
+      const list = pool.length ? pool : tracks;
+      return list[Math.floor(Math.random() * list.length)];
+    }
+
+    function updateMusicBtn(playing) {
+      isUiPlaying = Boolean(playing);
+      const title = current ? current.title : 'Фоновая музыка';
+      btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      btn.classList.toggle('is-on', playing);
+      btn.title = playing
+        ? ('♫ ' + title + ' — нажмите, чтобы выключить')
+        : (title + ' — нажмите, чтобы включить');
+      const iconOn = btn.querySelector('.music-on');
+      const iconOff = btn.querySelector('.music-off');
+      if (iconOn) iconOn.style.display = playing ? '' : 'none';
+      if (iconOff) iconOff.style.display = playing ? 'none' : '';
+    }
+
+    function fadeVolume(target, durationMs, onDone) {
+      if (fadeTimer) {
+        clearInterval(fadeTimer);
+        fadeTimer = null;
+      }
+      const clamped = Math.max(0, Math.min(1, target));
+      if (durationMs <= 0) {
+        try { audio.volume = clamped; } catch (e) {}
+        if (onDone) onDone();
+        return;
+      }
+      let startVol = 0;
+      try { startVol = Number(audio.volume) || 0; } catch (e) {}
+      const steps = Math.max(1, Math.round(durationMs / 40));
+      let step = 0;
+      fadeTimer = setInterval(() => {
+        step += 1;
+        const v = Math.max(0, Math.min(1, startVol + (clamped - startVol) * (step / steps)));
+        try { audio.volume = v; } catch (e) {}
+        if (step >= steps) {
+          clearInterval(fadeTimer);
+          fadeTimer = null;
+          if (onDone) onDone();
+        }
+      }, 40);
+    }
+
+    function onFirstGesture(e) {
+      if (e.target && e.target.closest && e.target.closest('#btn-music')) return;
+      disarmGestureStart();
+      if (wantOn && audio.paused) {
+        startMusic(current || pickRandomTrack(null));
+      }
+    }
+
+    function armGestureStart() {
+      if (gestureArmed) return;
+      gestureArmed = true;
+      document.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
+      document.addEventListener('keydown', onFirstGesture, { capture: true, passive: true });
+    }
+
+    function disarmGestureStart() {
+      if (!gestureArmed) return;
+      gestureArmed = false;
+      document.removeEventListener('pointerdown', onFirstGesture, { capture: true });
+      document.removeEventListener('keydown', onFirstGesture, { capture: true });
+    }
+
+    function startMusic(track) {
+      if (!track) return;
+      if (nextTrackTimer) {
+        clearTimeout(nextTrackTimer);
+        nextTrackTimer = null;
+      }
+      current = track;
+      try { sessionStorage.setItem(MUSIC_LAST_KEY, current.file); } catch (e) {}
+      const targetSrc = blobCache[track.url] || track.url;
+      if (loadedUrl !== track.url || audio.getAttribute('src') !== targetSrc) {
+        loadedUrl = track.url;
+        audio.src = targetSrc;
+      }
+      try { audio.volume = 0; } catch (e) {}
+      updateMusicBtn(false);
+      let playPromise;
+      try {
+        playPromise = audio.play();
+      } catch (e) {
+        updateMusicBtn(false);
+        armGestureStart();
+        return;
+      }
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.then(() => {
+          if (!wantOn) {
+            audio.pause();
+            updateMusicBtn(false);
+            return;
+          }
+          disarmGestureStart();
+          updateMusicBtn(true);
+          fadeVolume(MUSIC_VOLUME, 1200);
+        }).catch(() => {
+          updateMusicBtn(false);
+          if (wantOn) armGestureStart();
+        });
+      } else {
+        disarmGestureStart();
+        updateMusicBtn(true);
+        fadeVolume(MUSIC_VOLUME, 1200);
+      }
+    }
+
+    function stopMusic() {
+      disarmGestureStart();
+      if (nextTrackTimer) {
+        clearTimeout(nextTrackTimer);
+        nextTrackTimer = null;
+      }
+      updateMusicBtn(false);
+      if (audio.paused || audio.ended) {
+        audio.pause();
+        return;
+      }
+      fadeVolume(0, 250, () => {
+        if (!wantOn) audio.pause();
+      });
+    }
+
+    window.toggleMusic = () => {
+      if (isUiPlaying) {
+        wantOn = false;
+        try { localStorage.setItem(MUSIC_STORAGE_KEY, '0'); } catch (e) {}
+        stopMusic();
+      } else {
+        wantOn = true;
+        try { localStorage.setItem(MUSIC_STORAGE_KEY, '1'); } catch (e) {}
+        disarmGestureStart();
+        startMusic(current || pickRandomTrack(null));
+      }
+    };
+
+    audio.addEventListener('ended', () => {
+      if (!wantOn) {
+        updateMusicBtn(false);
+        return;
+      }
+      const prevFile = current ? current.file : null;
+      nextTrackTimer = setTimeout(() => {
+        nextTrackTimer = null;
+        if (!wantOn) return;
+        startMusic(pickRandomTrack(prevFile));
+      }, 2000);
+    });
+
+    audio.addEventListener('error', () => {
+      if (!wantOn || !current || triedBlob.has(current.url)) {
+        updateMusicBtn(false);
+        return;
+      }
+      const failedUrl = current.url;
+      triedBlob.add(failedUrl);
+      fetch(failedUrl, { credentials: 'same-origin' })
+        .then(res => (res.ok ? res.blob() : Promise.reject(new Error('HTTP ' + res.status))))
+        .then(blob => {
+          const objUrl = URL.createObjectURL(blob);
+          blobCache[failedUrl] = objUrl;
+          if (wantOn && current && current.url === failedUrl) {
+            audio.src = objUrl;
+            startMusic(current);
+          }
+        })
+        .catch(() => { updateMusicBtn(false); });
+    });
+
+    window.addEventListener('pagehide', () => {
+      Object.keys(blobCache).forEach(key => {
+        try { URL.revokeObjectURL(blobCache[key]); } catch (e) {}
+        delete blobCache[key];
+      });
+      triedBlob.clear();
+      if (audio.src && audio.src.startsWith('blob:')) {
+        audio.removeAttribute('src');
+        loadedUrl = null;
+      }
+    });
+
+    let lastFile = null;
+    try { lastFile = sessionStorage.getItem(MUSIC_LAST_KEY); } catch (e) {}
+    current = pickRandomTrack(lastFile);
+    updateMusicBtn(false);
+    if (wantOn) {
+      setTimeout(() => {
+        if (wantOn) startMusic(current);
+      }, 150);
+    }
+  })();
+
+  // ── Кривая индекса МосБиржи: срок 1 д / 1 мес / 1 / 2 / 5 лет кнопками над кривой (по умолчанию год, выбор запоминается)
+  const SPARK_LABELS = { '1d': 'за день', '1m': 'за 1 мес', '1': 'за год', '2': 'за 2 года', '5': 'за 5 лет' };
+  let sparkYears = '1';
+  try { const v = localStorage.getItem('autemn-spark-years'); if (v && Object.prototype.hasOwnProperty.call(SPARK_LABELS, v)) sparkYears = v; } catch (e) {}
+  function setSparkYears(y) {
+    if (!Object.prototype.hasOwnProperty.call(SPARK_LABELS, y)) return;
+    sparkYears = y;
+    try { localStorage.setItem('autemn-spark-years', String(y)); } catch (e) {}
+    drawIndexCurve();
+  }
+  function drawIndexCurve() {
+    const box = document.getElementById('index-spark');
+    const dataEl = document.getElementById('imoex-data');
+    if (!box || !dataEl) return;
+    let all;
+    try { all = JSON.parse(dataEl.textContent); } catch (e) { return; }
+    const svg = document.getElementById('spark-svg');
+    const W = Math.floor(svg.getBoundingClientRect().width), H = Math.round(svg.getBoundingClientRect().height) || 46, PAD = 4;
+    if (!all || all.length < 2 || W < 80) { box.classList.add('is-hidden'); return; }
+    box.classList.remove('is-hidden');
+    box.querySelectorAll('.spark-years button').forEach(btn =>
+      btn.setAttribute('aria-pressed', btn.dataset.years === sparkYears ? 'true' : 'false'));
+    let pts;
+    if (sparkYears === '1d') {
+      const dayEl = document.getElementById('imoex-day-data');
+      let dayPts = [];
+      try { if (dayEl) dayPts = JSON.parse(dayEl.textContent) || []; } catch (e) {}
+      pts = dayPts.length >= 2 ? dayPts : all.slice(-2);
+    } else {
+      const from = new Date(all[all.length - 1][0] + 'T00:00:00Z');
+      if (sparkYears === '1m') {
+        from.setUTCDate(from.getUTCDate() - 30);
+      } else {
+        from.setUTCFullYear(from.getUTCFullYear() - Number(sparkYears));
+      }
+      const iso = from.toISOString().slice(0, 10);
+      pts = all.filter(p => p[0] >= iso);
+      if (pts.length < 2) pts = all.slice(-2);
+    }
+    const label = SPARK_LABELS[sparkYears];
+    const vals = pts.map(p => p[1]);
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+    const x = i => (i / (pts.length - 1)) * (W - 4) + 2;
+    const y = v => PAD + (1 - (v - lo) / span) * (H - 2 * PAD);
+    const first = vals[0], last = vals[vals.length - 1], chg = (last / first - 1) * 100, up = chg >= 0;
+    const color = up ? 'var(--good)' : 'var(--crit)';
+    let line = '';
+    pts.forEach((p, i) => { line += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p[1]).toFixed(1); });
+    const area = line + 'L' + x(pts.length - 1).toFixed(1) + ' ' + H + 'L' + x(0).toFixed(1) + ' ' + H + 'Z';
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.innerHTML =
+      '<defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="' + color + '" stop-opacity=".28"/><stop offset="1" stop-color="' + color + '" stop-opacity="0"/>' +
+      '</linearGradient></defs>' +
+      '<line x1="0" x2="' + W + '" y1="' + y(first).toFixed(1) + '" y2="' + y(first).toFixed(1) + '" stroke="var(--axis)" stroke-dasharray="2 4" stroke-width="1"/>' +
+      '<path d="' + area + '" fill="url(#spark-fill)"/>' +
+      '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last).toFixed(1) + '" r="5" fill="' + color + '" opacity=".22"/>' +
+      '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last).toFixed(1) + '" r="2.4" fill="' + color + '"/>' +
+      '<g id="spark-hover" style="display:none"><line id="spark-vline" y1="0" y2="' + H + '" stroke="var(--muted)" stroke-width="1" opacity=".5"/>' +
+      '<circle id="spark-hdot" r="3" fill="var(--ink)"/></g>';
+    const fmt = v => v.toLocaleString('ru-RU', { maximumFractionDigits: 0 });
+    const fdate = d => d.length > 10
+      ? d.slice(8, 10) + '.' + d.slice(5, 7) + ' ' + d.slice(11, 16)
+      : d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4);
+    document.getElementById('spark-last').textContent = fmt(last);
+    const chgEl = document.getElementById('spark-chg');
+    chgEl.textContent = (up ? '+' : '−') + Math.abs(chg).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%';
+    chgEl.className = 'spark-chg ' + (up ? 'up' : 'down');
+    // Подпись не влезает — сначала короче имя, потом без «за год» (срок и так виден на нажатой кнопке)
+    const head = box.querySelector('.spark-head');
+    const nameEl = document.getElementById('spark-name'), periodEl = document.getElementById('spark-period');
+    const wordEl = document.getElementById('spark-years-word');
+    nameEl.textContent = 'Индекс МосБиржи'; periodEl.textContent = label;
+    nameEl.hidden = periodEl.hidden = wordEl.hidden = false;
+    const tight = () => head.scrollWidth > head.clientWidth;
+    if (tight()) nameEl.textContent = 'IMOEX';
+    if (tight()) periodEl.hidden = true;
+    if (tight()) wordEl.hidden = true;
+    if (tight()) nameEl.hidden = true;
+    svg.setAttribute('aria-label', 'Индекс МосБиржи ' + fmt(last) + ', ' + chgEl.textContent + ' ' + label + ', ' + fdate(pts.at(-1)[0]));
+    const tip = document.getElementById('spark-tip');
+    svg.onmousemove = ev => {
+      const r = svg.getBoundingClientRect();
+      const i = Math.max(0, Math.min(pts.length - 1, Math.round((ev.clientX - r.left - 2) / (W - 4) * (pts.length - 1))));
+      const g = document.getElementById('spark-hover');
+      g.style.display = '';
+      const vl = document.getElementById('spark-vline');
+      vl.setAttribute('x1', x(i)); vl.setAttribute('x2', x(i));
+      const d = document.getElementById('spark-hdot');
+      d.setAttribute('cx', x(i)); d.setAttribute('cy', y(pts[i][1]));
+      tip.hidden = false;
+      tip.textContent = fdate(pts[i][0]) + ' · ' + fmt(pts[i][1]);
+    };
+    svg.onmouseleave = () => { document.getElementById('spark-hover').style.display = 'none'; tip.hidden = true; };
+  }
+  {% include 'allocation.js' %}
+
+  function initFoldables() {
+    const tax = document.getElementById('tax');
+    const taxBtn = document.getElementById('tax-toggle');
+    if (tax && taxBtn) {
+      const TAX_KEY = 'autemn-tax-folded';
+      const setTaxFolded = folded => {
+        tax.classList.toggle('is-folded', folded);
+        taxBtn.setAttribute('aria-expanded', String(!folded));
+        taxBtn.textContent = folded ? 'Показать' : 'Скрыть';
+        taxBtn.setAttribute('aria-label', taxBtn.textContent + ' налоговый расчёт');
+        try { localStorage.setItem(TAX_KEY, folded ? '1' : '0'); } catch (e) {}
+      };
+      let folded = true;
+      try { folded = localStorage.getItem(TAX_KEY) !== '0'; } catch (e) {}
+      setTaxFolded(folded);
+      taxBtn.addEventListener('click', () => {
+        setTaxFolded(!tax.classList.contains('is-folded'));
+        if (tax.dataset.archived === 'true' && tax.classList.contains('is-folded')) {
+          tax.hidden = true;
+          document.querySelector('#tools .extra-toggle').focus({preventScroll:true});
+        }
+      });
+    }
+  }
+
+  let dossierRequest = 0;
+  async function openDossier(isin, secid) {
+    const request = ++dossierRequest;
+    const dlg = document.getElementById('dossier-dialog');
+    const titleEl = document.getElementById('dossier-title');
+    const bodyEl = document.getElementById('dossier-body');
+    if (!dlg || !titleEl || !bodyEl) return;
+    titleEl.textContent = 'Дело эмитента';
+    bodyEl.textContent = 'Загрузка…';
+    dlg.showModal();
+    try {
+      const qs = new URLSearchParams({ isin: isin || '', secid: secid || '' });
+      const res = await fetch('/api/dossier?' + qs.toString(), { headers: { 'X-Requested-With': 'fetch' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (request !== dossierRequest || !dlg.open) return;
+      titleEl.textContent = data.name || secid || isin || 'Дело эмитента';
+      bodyEl.textContent = '';
+
+      const meta = document.createElement('div');
+      if (data.isin || data.secid) {
+        const b = document.createElement('span');
+        b.className = 'dossier-badge';
+        b.textContent = data.isin || data.secid;
+        meta.appendChild(b);
+      }
+      const fmtIsoDate = iso => {
+        if (!iso || typeof iso !== 'string' || iso.length < 10) return '';
+        const p = iso.slice(0, 10).split('-');
+        return p.length === 3 ? (p[2] + '.' + p[1] + '.' + p[0]) : iso.slice(0, 10);
+      };
+      const rateDate = fmtIsoDate(data.rating_updated_at);
+      if (data.rating) {
+        const b = document.createElement('span');
+        b.className = 'dossier-badge' + (data.rating_status === 'stale' ? ' is-warn' : '');
+        const dtPart = rateDate ? (' · ' + rateDate) : '';
+        const stalePart = data.rating_status === 'stale' ? ' · нет свежего' : '';
+        b.textContent = 'Рейтинг: ' + data.rating + (data.rating_details ? ' (' + data.rating_details + ')' : '') + dtPart + stalePart;
+        meta.appendChild(b);
+      } else if (data.rating_status === 'revoked') {
+        const b = document.createElement('span');
+        b.className = 'dossier-badge is-warn';
+        b.textContent = 'Рейтинг: отозван' + (rateDate ? (' (' + rateDate + ')') : '');
+        meta.appendChild(b);
+      } else if (data.rating_status === 'none' && (data.sec_type === 'bond' || data.sec_type === 'eurobond')) {
+        const b = document.createElement('span');
+        b.className = 'dossier-badge';
+        b.textContent = 'Без рейтинга';
+        meta.appendChild(b);
+      }
+      if (data.tainted_reason) {
+        const b = document.createElement('span');
+        b.className = 'dossier-badge is-warn';
+        b.textContent = 'Карантин: ' + data.tainted_reason;
+        meta.appendChild(b);
+      }
+      if (meta.childNodes.length) bodyEl.appendChild(meta);
+
+      const lines = Array.isArray(data.lines) ? data.lines : [];
+      if (lines.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'dossier-list';
+        lines.forEach(line => {
+          const li = document.createElement('li');
+          li.textContent = line;
+          ul.appendChild(li);
+        });
+        bodyEl.appendChild(ul);
+      } else {
+        const p = document.createElement('p');
+        p.className = 'muted';
+        p.style.marginTop = '8px';
+        p.textContent = 'Локальных событий по бумаге пока нет.';
+        bodyEl.appendChild(p);
+      }
+
+      const decs = Array.isArray(data.decisions) ? data.decisions : [];
+      if (decs.length) {
+        const h = document.createElement('p');
+        h.style.marginTop = '12px';
+        h.style.fontWeight = '600';
+        h.textContent = 'Журнал решений';
+        bodyEl.appendChild(h);
+        const ul = document.createElement('ul');
+        ul.className = 'dossier-list';
+        decs.forEach(d => {
+          const li = document.createElement('li');
+          const day = String(d.ts || '').slice(0, 10);
+          const act = d.human_action || d.agent_action || d.kind;
+          const px = d.exec_price != null ? (' · факт ' + d.exec_price) : (d.ref_price != null ? (' · ориентир ' + d.ref_price) : '');
+          li.textContent = day + ' · ' + d.kind + ' (' + act + ')' + px;
+          ul.appendChild(li);
+        });
+        bodyEl.appendChild(ul);
+      }
+    } catch (err) {
+      if (request !== dossierRequest || !dlg.open) return;
+      bodyEl.textContent = 'Не удалось загрузить дело: ' + (err && err.message ? err.message : 'ошибка');
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    drawIndexCurve();
+    drawTargetDonut();
+    initFoldables();
+    document.querySelectorAll('.dossier-link').forEach(btn =>
+      btn.addEventListener('click', () => openDossier(btn.dataset.isin, btn.dataset.secid)));
+    document.querySelectorAll('.spark-years button').forEach(btn =>
+      btn.addEventListener('click', () => setSparkYears(btn.dataset.years)));
+    const sb = document.getElementById('index-spark');
+    if (sb && window.ResizeObserver) {
+      let w = 0;
+      new ResizeObserver(entries => {
+        const nw = Math.round(entries[0].contentRect.width);
+        if (nw !== w) { w = nw; drawIndexCurve(); }
+      }).observe(sb);
+    }
+  });
+  const statusEl = document.getElementById('action-status');
+  let statusTimer = null;
+  function setStatus(text, type) {
+    statusEl.textContent = text;
+    statusEl.className = 'toast' + (type ? ' ' + type : '');
+    clearTimeout(statusTimer);
+    if (type !== 'loading' && type !== 'warning') statusTimer = setTimeout(() => { statusEl.textContent = ''; statusEl.className = 'toast'; }, 6000);
+  }
+  async function errorText(res, fallback) {
+    const err = await res.json().catch(() => ({}));
+    return '✕ ' + (err.detail || err.error || fallback);
+  }
+
+  // Загрузка отчёта ВТБ
+  const recalcKey = 'autemn-report-recalc';
+  const recalcNotice = document.getElementById('recalc-notice');
+  const recalcMessage = document.getElementById('recalc-message');
+  const retryRecalc = document.getElementById('retry-recalc');
+  const recalcMessages = {
+    failed: 'Пересчёт завершился с ошибкой.',
+    timeout: 'Пересчёт за 5 минут не подтвердился.',
+    superseded: 'После этого загрузили другой отчёт. Пересчёт последнего отчёта ещё не подтверждён.',
+    unknown: 'Статус пересчёта недоступен.',
+    running: 'Пересчитываю портфель…',
+  };
+  function showRecalcNotice(result, recalcId, extra = '') {
+    try { sessionStorage.setItem(recalcKey, JSON.stringify({ result, recalcId })); } catch (e) {}
+    const running = result === 'running';
+    recalcNotice.hidden = running;
+    if (running) {
+      if (!statusEl.classList.contains('loading')) setStatus(recalcMessages.running, 'loading');
+    } else {
+      setUploadProgress(null);
+      if (statusEl.classList.contains('loading')) setStatus('', '');
+    }
+    recalcMessage.textContent = 'Отчёт ВТБ сохранён. ' + (recalcMessages[result] || recalcMessages.unknown)
+      + ' Советы по портфелю могут быть устаревшими.' + (extra ? ' ' + extra : '');
+    retryRecalc.disabled = running;
+    document.querySelectorAll('.accounts-grid, #market-list, #alerts-list').forEach(section => {
+      section.inert = true;
+      section.classList.add('recalc-stale');
+    });
+  }
+  async function finishRecalc(result, recalcId, successMessage) {
+    if (result === 'running') result = recalcId ? await waitUploadRecalc(recalcId) : 'unknown';
+    if (result === 'succeeded') {
+      try { sessionStorage.removeItem(recalcKey); } catch (e) {}
+      recalcNotice.hidden = true;
+      setUploadProgress(100);
+      setStatus(successMessage, 'ok');
+      reloadWithContext(uploadBtn, successMessage);
+      return;
+    }
+    showRecalcNotice(result, recalcId);
+    reloadWithContext(uploadBtn);
+  }
+
+  retryRecalc.addEventListener('click', async () => {
+    const saved = readSession(recalcKey) || {};
+    retryRecalc.disabled = true;
+    uploadBtn.disabled = true;
+    try {
+      if (saved.recalcId) {
+        const status = await fetch('/api/upload-status?recalc_id=' + encodeURIComponent(saved.recalcId), { cache: 'no-store' });
+        if (status.ok) {
+          const info = await status.json();
+          if (info.recalc_status === 'succeeded' || info.recalc_status === 'running') {
+            showRecalcNotice('running', saved.recalcId);
+            await finishRecalc(info.recalc_status, saved.recalcId, '✓ Пересчёт завершён');
+            return;
+          }
+        }
+      }
+      const res = await fetch('/api/recalculate-report', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+      if (!res.ok) {
+        showRecalcNotice(saved.result === 'running' ? 'unknown' : saved.result || 'unknown', saved.recalcId, await errorText(res, 'Не удалось запустить расчёт'));
+        return;
+      }
+      const data = await res.json();
+      showRecalcNotice('running', data.recalc_id);
+      await finishRecalc(data.recalc_status, data.recalc_id, '✓ Пересчёт завершён');
+    } catch (e) {
+      showRecalcNotice(saved.result === 'running' ? 'unknown' : saved.result || 'unknown', saved.recalcId, '✕ Не удалось связаться с сервером');
+    } finally {
+      uploadBtn.disabled = false;
+    }
+  });
+
+  const uploadBtn = document.getElementById('btn-upload');
+  const uploadProgressEl = document.getElementById('upload-progress');
+  const uploadProgressBar = document.getElementById('upload-progress-bar');
+  function setUploadProgress(pct) {
+    if (!uploadProgressEl || !uploadProgressBar) return;
+    if (pct === null) {
+      uploadProgressEl.hidden = true;
+      uploadProgressEl.classList.remove('is-active');
+      uploadProgressBar.style.width = '0%';
+      return;
+    }
+    uploadProgressEl.hidden = false;
+    uploadProgressEl.classList.add('is-active');
+    uploadProgressBar.style.width = Math.max(4, Math.min(100, pct)) + '%';
+  }
+  async function waitUploadRecalc(recalcId, timeoutMs = 300000) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const url = '/api/upload-status?recalc_id=' + encodeURIComponent(recalcId);
+    let pct = 45;
+    setUploadProgress(pct);
+    try {
+      while (!controller.signal.aborted) {
+        try {
+          const st = await fetch(url, { cache: 'no-store', signal: controller.signal });
+          if (st.ok) {
+            const info = await st.json();
+            if (['succeeded', 'failed', 'superseded', 'unknown'].includes(info.recalc_status)) return info.recalc_status;
+          }
+        } catch (e) {}
+        if (controller.signal.aborted) break;
+        await new Promise(r => setTimeout(r, 1500));
+        pct = Math.min(92, pct + 5);
+        setUploadProgress(pct);
+      }
+      return 'timeout';
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  uploadBtn.addEventListener('click', () => document.getElementById('file-input').click());
+  uploadBtn.addEventListener('dragover', e => { e.preventDefault(); uploadBtn.classList.add('is-dragover'); });
+  uploadBtn.addEventListener('dragleave', () => uploadBtn.classList.remove('is-dragover'));
+  uploadBtn.addEventListener('drop', e => {
+    e.preventDefault();
+    uploadBtn.classList.remove('is-dragover');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadReport({ files: e.dataTransfer.files });
+  });
+  async function sendReport(selected, confirmEmpty = false, confirmIdentity = false) {
+    uploadBtn.disabled = true;
+    recalcNotice.hidden = true;
+    setStatus(selected.length > 1 ? 'Загружаю отчёты ВТБ…' : 'Загружаю отчёт ВТБ…', 'loading');
+    setUploadProgress(15);
+    const form = new FormData();
+    selected.forEach(f => form.append('files', f));
+    if (confirmEmpty) form.append('confirm_empty', '1');
+    if (confirmIdentity) form.append('confirm_identity', '1');
+    try {
+      const res = await fetch('/api/upload-report', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: form });
+      // Сервер может ответить не JSON (например, при сбое) — показываем понятный текст
+      const data = await res.json().catch(() => ({ error: 'Сервер не смог обработать отчёт (код ' + res.status + ')' }));
+      if (res.status === 409 && data.confirm_identity_required && !confirmIdentity) {
+        setUploadProgress(null);
+        if (window.confirm(data.detail)) return await sendReport(selected, confirmEmpty, true);
+        setStatus('Загрузка отменена — портфель не изменён', '');
+        restoreReportWarning();
+        return;
+      }
+      if (res.status === 409 && data.confirm_empty_required && !confirmEmpty) {
+        setUploadProgress(null);
+        if (window.confirm(data.detail || 'В отчёте нет длинных позиций. Подтвердить обнуление портфеля?')) {
+          return await sendReport(selected, true, confirmIdentity);
+        }
+        setStatus('Загрузка отменена — портфель не изменён', '');
+        restoreReportWarning();
+        return;
+      }
+      if (res.ok && data.ok) {
+        const multiLabel = (data.accounts && data.accounts.length > 1)
+          ? ' (' + data.accounts.map(a => a.label || (a.account_type === 'iis3' ? 'ИИС-3' : 'БС')).join(', ') + ')'
+          : '';
+        setStatus(selected.length > 1 ? ('Отчёты ВТБ сохранены' + multiLabel + '. Пересчитываю портфель…') : 'Отчёт ВТБ сохранён. Пересчитываю портфель…', 'loading');
+        showRecalcNotice('running', data.recalc_id);
+        const counts = Object.entries(data.counts || {}).map(([k, v]) => ({ stock: 'акций', bond: 'облигаций', eurobond: 'еврооблигаций' }[k] || k) + ': ' + v).join(', ');
+        const shorts = (data.shorts || []).length ? ' · шорт: ' + data.shorts.join(', ') : '';
+        const successMessage = '✓ ' + (selected.length > 1 ? 'Отчёты ВТБ сохранены' : 'Отчёт ВТБ сохранён')
+          + multiLabel + '. Пересчёт завершён' + (counts ? ' · ' + counts : '') + shorts;
+        await finishRecalc(data.recalc_status, data.recalc_id, successMessage);
+      } else {
+        setUploadProgress(null);
+        setStatus('✕ ' + (data.detail || data.error || 'Не удалось загрузить отчёт'), 'error');
+        restoreReportWarning();
+      }
+    } catch (e) {
+      setUploadProgress(null);
+      setStatus('✕ Не удалось связаться с сервером', 'error');
+      restoreReportWarning();
+    }
+  }
+  function restoreReportWarning() {
+    uploadBtn.disabled = false;
+    const saved = readSession(recalcKey);
+    if (saved) showRecalcNotice(saved.result === 'running' ? 'unknown' : saved.result, saved.recalcId);
+  }
+  async function uploadReport(input) {
+    const selected = Array.from((input && input.files) || []);
+    if (!selected.length || uploadBtn.disabled) return;
+    try {
+      await sendReport(selected, false);
+    } finally {
+      if ('value' in input) input.value = '';
+    }
+  }
+
+  async function taxWashDone(btn, done) {
+    if (!btn) return;
+    btn.disabled = true;
+    const payload = {
+      year: Number(btn.dataset.year),
+      key: btn.dataset.key || '',
+      done: Boolean(done),
+      name: btn.dataset.name || '',
+      loss_rub: Number(btn.dataset.loss || 0),
+      applied_loss_rub: Number(btn.dataset.applied || 0),
+    };
+    try {
+      const res = await fetch('/api/tax/wash-done', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        setStatus(done ? '✓ Отмечено как выполнено' : '↩ Возвращено в план', 'ok');
+        reloadWithContext(btn, done ? '✓ Отмечено как выполнено' : '↩ Возвращено в план');
+      } else {
+        setStatus('✕ ' + (data.detail || 'Не удалось сохранить отметку'), 'error');
+        btn.disabled = false;
+      }
+    } catch (e) {
+      setStatus('✕ Не удалось связаться с сервером', 'error');
+      btn.disabled = false;
+    }
+  }
+
+  async function uploadTaxReport(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const btn = document.getElementById('btn-tax-upload');
+    if (btn) btn.disabled = true;
+    setStatus('Загружаю налоговый отчёт ВТБ…', 'loading');
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await fetch('/api/upload-tax-report', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        body: form
+      });
+      const data = await res.json().catch(() => ({ error: 'Сервер не смог обработать отчёт (код ' + res.status + ')' }));
+      if (res.ok && data.ok) {
+        setStatus('✓ Налоговый отчёт ВТБ загружен', 'ok');
+        reloadWithContext(btn, statusEl.textContent);
+      } else {
+        setStatus('✕ ' + (data.detail || data.error || 'Не удалось загрузить налоговый отчёт'), 'error');
+        if (btn) btn.disabled = false;
+      }
+    } catch (e) {
+      setStatus('✕ Не удалось связаться с сервером', 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      input.value = '';
+    }
+  }
+
+  // Убрать карточку и поправить счётчик; пустой блок скрывается как после перезагрузки.
+  function removeCard(card) {
+    if (!card) return;
+    const list = card.parentElement;
+    const box = list.closest('.card');
+    const siblings = [...list.querySelectorAll('.idea-card')];
+    const index = siblings.indexOf(card);
+    const next = siblings[index + 1] || siblings[index - 1];
+    card.remove();
+    const left = list.querySelectorAll('.idea-card').length;
+    const count = box.querySelector('.count');
+    if (count) { count.textContent = left; count.classList.toggle('hot', left > 0 && box.classList.contains('attention')); }
+    if (!left) {
+      const boards = box.closest('.boards');
+      box.remove();
+      if (boards && !boards.querySelector('.card')) boards.remove();
+    }
+    const confirmation = el('p', 'action-confirmation', '✓ Сохранено');
+    confirmation.setAttribute('role', 'status');
+    if (next) {
+      next.before(confirmation);
+      next.querySelector('button:not([disabled])')?.focus({ preventScroll: true });
+    } else {
+      block.before(confirmation);
+      toggleBtn.focus({ preventScroll: true });
+    }
+    setTimeout(() => confirmation.remove(), 6000);
+  }
+
+  // «Сократить…»: рядом с «Продал» поле «штук» — уходит как quantity (сервер уменьшает позицию, а не убирает)
+  function sellQty(btn, decision, soldConfirmed, accountId) {
+    const input = decision === 'accepted' && btn.parentElement.querySelector('.sell-qty');
+    const payload = input && input.value ? { decision: decision, quantity: input.value } : { decision: decision };
+    if (soldConfirmed) payload.sold_confirmed = true;
+    if (soldConfirmed && btn.dataset.held) payload.expected_holding = btn.dataset.held;
+    if (accountId) payload.account_id = accountId;
+    return payload;
+  }
+
+  // Решение по карточке: Принял / Отказался / Продал / Оставить / Понял
+  async function makeDecision(id, decision, btn, soldConfirmed, accountId) {
+    const input = soldConfirmed && btn.parentElement.querySelector('.sell-qty');
+    if (input && !input.reportValidity()) return;
+    const card = btn.closest('.idea-card');
+    const buttons = card ? card.querySelectorAll('.btn-decision') : [btn];
+    buttons.forEach(b => b.disabled = true);
+    if (card) card.classList.add('fade-out');
+    const undo = () => { if (card) card.classList.remove('fade-out'); buttons.forEach(b => b.disabled = false); };
+    try {
+      const res = await fetch('/api/ideas/' + id + '/decision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify(sellQty(btn, decision, soldConfirmed, accountId))
+      });
+      if (!res.ok) { undo(); setStatus(await errorText(res, 'Не удалось сохранить решение'), 'error'); return; }
+      const data = await res.json().catch(() => ({}));
+      if (data.trade_status === 'failed') {
+        if (card) {
+          card.classList.remove('fade-out');
+          let box = card.querySelector('.trade-retry-box');
+          if (!box) {
+            box = document.createElement('div');
+            box.className = 'trade-retry-box section-sub';
+            box.style.marginTop = '8px';
+            const msg = document.createElement('span');
+            msg.textContent = (data.trade_warning || 'Решение сохранено, но обновить «Мои сделки» не удалось.') + ' ';
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn-decision';
+            retryBtn.textContent = 'Повторить запись сделки';
+            retryBtn.addEventListener('click', async () => {
+              retryBtn.disabled = true;
+              try {
+                const retryPayload = data.trade_quantity != null ? { quantity: data.trade_quantity } : {};
+                const rRes = await fetch('/api/ideas/' + id + '/retry-trade', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                  body: JSON.stringify(retryPayload),
+                });
+                const rData = await rRes.json().catch(() => ({}));
+                if (rRes.ok && rData.ok) {
+                  const okMsg = rData.trade_id ? '✓ Сделка добавлена в «Мои сделки»' : '✓ Список сделок обновлён';
+                  setStatus(okMsg, 'ok');
+                  reloadWithContext(retryBtn, okMsg);
+                } else {
+                  retryBtn.disabled = false;
+                  setStatus('✕ ' + (rData.detail || 'Не удалось записать сделку'), 'error');
+                }
+              } catch (err) {
+                retryBtn.disabled = false;
+                setStatus('✕ Не удалось связаться с сервером', 'error');
+              }
+            });
+            box.appendChild(msg);
+            box.appendChild(retryBtn);
+            card.appendChild(box);
+          }
+        }
+        setStatus(data.trade_warning || 'Решение сохранено, но обновить «Мои сделки» не удалось.', 'error');
+        return;
+      }
+      if (data.trade_warning) setStatus(data.trade_warning, 'error');
+      if (data.trade_id) { setStatus('✓ Сделка добавлена в «Мои сделки»', 'ok'); reloadWithContext(btn, statusEl.textContent); return; }
+      const op = data.portfolio_changed && data.portfolio_changed.operation;
+      if (op === 'sold' || op === 'reduced') { setStatus(op === 'sold' ? '✓ Бумага убрана из портфеля' : '✓ Количество в портфеле уменьшено', 'ok'); reloadWithContext(btn, statusEl.textContent); return; }
+      setTimeout(() => removeCard(card), 200);
+    } catch (e) {
+      undo();
+      setStatus('✕ Не удалось связаться с сервером', 'error');
+    }
+  }
+
+  // Облигации: «Купил» / «Продал» — одно нажатие без цифр (штуки и цена из совета, отчёт ВТБ уточнит);
+  // typed — своё число штук из поля под «другое число»
+  function bondQty(btn, typed) {
+    if (!typed) return {};
+    const input = btn.parentElement.querySelector('.bond-qty');
+    return { quantity: input && input.value ? input.value : '' };
+  }
+  function bondAccept(id, btn, typed) {
+    postJson('/api/bond-picks/' + id + '/bought', bondQty(btn, typed), 'Не удалось сохранить покупку', btn);
+  }
+  function bondSold(id, btn, typed) {
+    postJson('/api/bond-picks/' + id + '/sold', bondQty(btn, typed), 'Не удалось сохранить продажу');
+  }
+  const bondPick = (id, action, btn) => postJson('/api/bond-picks/' + id + '/' + action, {}, 'Не удалось сохранить', btn);
+
+  // Сделки: количество, цены, закрытие
+  async function postJson(url, body, fallback, source = document.activeElement) {
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify(body) });
+      if (res.ok) { reloadWithContext(source, '✓ Сохранено'); return true; }
+      setStatus(await errorText(res, fallback), 'error');
+    } catch (e) {
+      setStatus('✕ Не удалось связаться с сервером', 'error');
+    }
+    return false;
+  }
+  const setTradeSize = (id, value, input) => postJson('/api/trades/' + id + '/size', { quantity: value }, 'Не удалось сохранить количество', input);
+  const setShortEntry = (isin, value, input) => postJson('/api/shorts/' + encodeURIComponent(isin) + '/entry', { entry_price: value }, 'Не удалось сохранить цену', input);
+  function setLdvDate(btn) {
+    const isin = btn && btn.dataset ? (btn.dataset.isin || '') : '';
+    const name = btn && btn.dataset ? (btn.dataset.name || isin) : '';
+    const currentDate = btn && btn.dataset ? (btn.dataset.date || '') : '';
+    if (!isin) return;
+    if (window.editLdv) return window.editLdv(btn, isin, name, currentDate);
+    const raw = prompt('Дата покупки «' + name + '» для отсчёта 3-летней ЛДВ (ГГГГ-ММ-ДД, пусто — сбросить):', currentDate);
+    if (raw === null) return;
+    postJson('/api/ldv/' + encodeURIComponent(isin), { buy_date: raw.trim() }, 'Не удалось сохранить дату ЛДВ', btn);
+  }
+  // Цена сильно не похожа на прежнюю (например, у облигации вписаны рубли вместо % от номинала) — переспросить
+  function priceLooksOk(value, ref, isBond) {
+    const v = parseFloat(String(value).replace(/\s/g, '').replace('₽', '').replace(',', '.'));
+    if (!(v > 0) || !ref) return true;  // проверку числа сделает сервер
+    if (Math.abs(v / ref - 1) <= 0.3) return true;
+    return confirm('Цена ' + value + ' отличается от ' + ref + ' больше чем на 30%.'
+      + (isBond ? ' У облигации цена — в процентах от номинала (например, 98,5), не в рублях.' : '') + ' Сохранить?');
+  }
+  async function setTradePrice(id, field, input) {
+    if (!priceLooksOk(input.value, parseFloat(input.dataset.ref), input.dataset.bond === '1')) { input.value = input.defaultValue; return; }
+    if (!await postJson('/api/trades/' + id + '/price', { [field]: input.value }, 'Не удалось сохранить цену', input)) input.value = input.defaultValue;
+  }
+  // «Закрыл» — одно нажатие: цена биржевая, отчёт ВТБ уточнит; свою цену можно вписать в «Исправить»
+  async function closeTrade(id, btn) {
+    btn.disabled = true;
+    if (!await postJson('/api/trades/' + id + '/close', { exit_price: null }, 'Не удалось закрыть сделку', btn)) btn.disabled = false;
+  }
+  // «Не покупал» / «Не продавал» на сделке-предположении
+  async function tradeAct(id, action, btn) {
+    btn.disabled = true;
+    if (!await postJson('/api/trades/' + id + '/' + action, {}, 'Не удалось сохранить', btn)) btn.disabled = false;
+  }
+
+  // Календарь выплат: листается по месяцам. Текущий месяц приходит со страницей, остальные — по запросу
+  const cal = {
+    data: {{ calendar | tojson }},
+    grid: document.getElementById('cal-grid'),
+  };
+  const money = (v, digits = 0) => Number(v).toLocaleString('ru-RU', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  // Подсказка со списком бумаг: при наведении, на телефоне — по нажатию
+  function buildTip(day, weekend) {
+    const d = cal.data;
+    const tip = el('div', 'tip');
+    tip.setAttribute('role', 'tooltip');
+    tip.append(el('b', '', day.day + ' ' + d.genitive + ': ' + money(day.coupon_total + day.amort_total, 2) + ' ₽'));
+    day.flows.forEach(f => {
+      const row = el('div', 'tip-row');
+      row.append(el('span', '', (f.name || '—') + (f.account_label ? ' · ' + f.account_label : '')), el('span', 'num', money(f.coupon_rub + f.amort_rub, 2) + ' ₽' + (f.amort_rub > 0 ? ' · аморт.' : '')));
+      tip.append(row);
+    });
+    if (weekend) tip.append(el('div', 'tip-note', 'Выходной: деньги придут в ближайший рабочий день'));
+    return tip;
+  }
+  function closeCalendarTip(dismiss = false) {
+    const active = cal.grid.querySelector('.cal-day.selected');
+    if (!active) return;
+    active.classList.remove('selected');
+    active.setAttribute('aria-pressed', 'false');
+    if (dismiss) active.classList.add('tip-dismissed');
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.cal-day.selected')) closeCalendarTip(true);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    closeCalendarTip(true);
+    cal.grid.querySelectorAll('.has-flow:hover, .has-flow:focus-visible').forEach(cell => {
+      cell.classList.add('tip-dismissed');
+    });
+  });
+  function renderCalendar() {
+    const d = cal.data;
+    document.getElementById('cal-title').textContent = d.title;
+    document.getElementById('cal-sub').textContent = d.is_current ? '' : 'По расписанию биржи и текущему составу портфеля';
+    document.getElementById('cal-prev').disabled = !d.prev;
+    document.getElementById('cal-next').disabled = !d.next;
+    document.getElementById('cal-today').hidden = d.is_current;
+    document.getElementById('cal-total').textContent = money(d.coupons + d.amort, 2) + ' ₽';
+    document.getElementById('cal-coupons').textContent = money(d.coupons, 2) + ' ₽';
+    document.getElementById('cal-amort').textContent = money(d.amort, 2) + ' ₽';
+    closeCalendarTip();
+    const cells = d.days.map((day, i) => {
+      if (!day) return el('div', 'cal-day blank');
+      const total = day.coupon_total + day.amort_total;
+      const weekend = i % 7 >= 5;
+      const cell = el(total > 0 ? 'button' : 'div', 'cal-day');
+      cell.dataset.date = day.date;
+      if (weekend) cell.classList.add('weekend');
+      if (day.date === d.today) cell.classList.add('today');
+      if (day.date < d.today) cell.classList.add('past');
+      cell.append(el('span', 'cal-n', day.day));
+      if (total > 0) {
+        cell.type = 'button';
+        cell.classList.add('has-flow');
+        const sum = el('span', 'cal-sum num', money(total));
+        sum.append(el('span', 'cur', ' ₽'));
+        const bar = el('span', 'cal-bar');
+        bar.style.width = (d.max ? Math.max(total / d.max * 100, 14) : 0) + '%';
+        [['coupon_total', 'var(--s-coupon)'], ['amort_total', 'var(--s-amort)']].forEach(([key, color]) => {
+          if (day[key] > 0) { const part = el('span'); part.style.flex = day[key]; part.style.background = color; bar.append(part); }
+        });
+        const tip = buildTip(day, weekend);
+        tip.id = 'cal-tip-' + day.date;
+        // Название читается из видимых числа и суммы, полная дата и состав — из подсказки.
+        cell.setAttribute('aria-describedby', tip.id);
+        cell.setAttribute('aria-pressed', 'false');
+        bar.setAttribute('aria-hidden', 'true');
+        cell.append(' ', sum, bar);
+        cell.addEventListener('click', () => {
+          const was = cell.classList.contains('selected');
+          closeCalendarTip(was);
+          if (!was) {
+            cell.classList.remove('tip-dismissed');
+            cell.classList.add('selected');
+            cell.setAttribute('aria-pressed', 'true');
+          }
+        });
+        cell.addEventListener('pointerenter', () => cell.classList.remove('tip-dismissed'));
+        cell.addEventListener('focus', () => cell.classList.remove('tip-dismissed'));
+        const wrapper = el('div', 'cal-cell');
+        wrapper.append(cell, tip);
+        return wrapper;
+      }
+      return cell;
+    });
+    cal.grid.replaceChildren(...cells);
+    const subtitle = document.getElementById('cal-sub');
+    const hasAmounts = d.coupons + d.amort > 0;
+    if (!d.complete) {
+      subtitle.textContent = d.data_date
+        ? 'Неполное расписание · ждём данные по ' + d.missing_count + ' вып.'
+          + (d.data_date === d.today ? '' : ' · часть данных от ' + d.data_date)
+        : 'Расписание выплат пока недоступно';
+      if (!hasAmounts) {
+        for (const id of ['cal-total', 'cal-coupons', 'cal-amort']) document.getElementById(id).textContent = '—';
+      }
+    } else if (!hasAmounts) {
+      subtitle.textContent = 'В этом месяце выплат нет';
+    }
+  }
+  let selectedMonthRequest = 0;
+  async function openMonth(month) {
+    const request = ++selectedMonthRequest;
+    cal.grid.classList.add('loading');
+    document.getElementById('cal-sub').textContent = 'Обновляю расписание выплат…';
+    try {
+      const query = month ? '?month=' + encodeURIComponent(month) : '';
+      const res = await fetch('/api/calendar' + query, {cache: 'no-store'});
+      if (!res.ok) throw new Error(await errorText(res, 'Не удалось получить выплаты'));
+      const data = await res.json();
+      if (request !== selectedMonthRequest) return;
+      cal.data = data;
+      renderCalendar();
+    } catch (e) {
+      if (request !== selectedMonthRequest) return;
+      document.getElementById('cal-sub').textContent = 'Не удалось обновить расписание выплат';
+    } finally {
+      if (request === selectedMonthRequest) cal.grid.classList.remove('loading');
+    }
+  }
+  document.getElementById('cal-prev').addEventListener('click', () => {
+    if (cal.data.prev) openMonth(cal.data.prev);
+  });
+  document.getElementById('cal-next').addEventListener('click', () => {
+    if (cal.data.next) openMonth(cal.data.next);
+  });
+  document.getElementById('cal-today').addEventListener('click', () => openMonth());
+  renderCalendar();
+  if (!cal.data.complete) setTimeout(() => {
+    if (selectedMonthRequest === 0) openMonth();
+  }, 2000);
+
+  // Состав портфеля: фильтр, поиск, свернуть/развернуть
+  const block = document.getElementById('portfolio-block');
+  const toggleBtn = document.getElementById('portfolio-toggle');
+  const searchInput = document.getElementById('search-input');
+  let currentFilter = 'all';
+  let currentAccFilter = 'all';
+  let currentActionAcc = 'all';
+  function setExpanded(expanded) {
+    block.classList.toggle('collapsed', !expanded);
+    toggleBtn.textContent = expanded ? 'Свернуть' : 'Показать';
+    toggleBtn.setAttribute('aria-label', toggleBtn.textContent + ' состав портфеля');
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
+  }
+  function applyFilter() {
+    const query = searchInput.value.trim().toLowerCase();
+    const tableEl = document.getElementById('portfolio-table');
+    if (tableEl) tableEl.classList.toggle('is-flat', Boolean(query));
+    let shown = 0;
+    const visibleByAcc = {};
+    const rows = document.querySelectorAll('#portfolio-table tbody tr[data-type]');
+    rows.forEach(row => {
+      const type = row.dataset.type;
+      const acc = row.dataset.acc || 'broker';
+      const isBond = type === 'bond' || type === 'eurobond';
+      let visible = currentFilter === 'all'
+        || (currentFilter === 'stock' && type === 'stock')
+        || (currentFilter === 'bond' && isBond);
+      if (visible && currentAccFilter !== 'all') visible = acc === currentAccFilter;
+      if (visible && query) visible = (row.dataset.name + ' ' + row.dataset.isin + ' ' + row.dataset.secid).includes(query);
+      row.style.display = visible ? '' : 'none';
+      if (visible) {
+        shown++;
+        visibleByAcc[acc] = (visibleByAcc[acc] || 0) + 1;
+      }
+    });
+    document.querySelectorAll('#portfolio-table tbody tr.acc-group-row').forEach(hdr => {
+      const acc = hdr.dataset.acc || 'broker';
+      hdr.style.display = (!query && visibleByAcc[acc]) ? '' : 'none';
+    });
+    document.getElementById('table-note').textContent = 'Показано ' + shown + ' из ' + rows.length;
+  }
+  toggleBtn.addEventListener('click', () => setExpanded(block.classList.contains('collapsed')));
+  document.querySelectorAll('.chip[data-filter]').forEach(chip => chip.addEventListener('click', () => {
+    currentFilter = chip.dataset.filter;
+    applyPortfolioChips();
+    setExpanded(true);
+    applyFilter();
+  }));
+  function applyActionAccFilter() {
+    const columns = [...document.querySelectorAll('.account-col[data-acc-group]')];
+    const visible = columns.filter(col => currentActionAcc === 'all' || col.dataset.accGroup === currentActionAcc);
+    columns.forEach(col => { col.style.display = visible.includes(col) ? '' : 'none'; });
+    const grid = document.querySelector('.accounts-grid');
+    if (grid) grid.classList.toggle('single-col', visible.length === 1);
+    document.querySelectorAll('#acc-mobile-bar .chip-acc').forEach(chip => {
+      chip.setAttribute('aria-pressed', String(chip.dataset.acc === currentActionAcc));
+    });
+  }
+  const actionMobile = window.matchMedia('(max-width: 760px)');
+  actionMobile.addEventListener('change', event => {
+    if (!event.matches) {
+      currentActionAcc = 'all';
+      applyActionAccFilter();
+    }
+  });
+  document.querySelectorAll('#acc-mobile-bar .chip-acc').forEach(chip => chip.addEventListener('click', () => {
+    currentActionAcc = chip.dataset.acc;
+    applyActionAccFilter();
+  }));
+  function applyPortfolioChips() {
+    block.querySelectorAll('[data-filter], #acc-chips [data-acc]').forEach(chip => {
+      chip.setAttribute('aria-pressed', String(chip.dataset.filter === currentFilter || chip.dataset.acc === currentAccFilter));
+    });
+  }
+  document.querySelectorAll('#acc-chips .chip-acc').forEach(chip => chip.addEventListener('click', () => {
+    currentAccFilter = chip.dataset.acc;
+    applyPortfolioChips();
+    const tableEl = document.getElementById('portfolio-table');
+    if (tableEl) {
+      tableEl.classList.remove('acc-reveal');
+      void tableEl.offsetWidth;
+      tableEl.classList.add('acc-reveal');
+    }
+    setExpanded(true);
+    applyFilter();
+  }));
+  searchInput.addEventListener('input', () => { setExpanded(true); applyFilter(); });
+  applyFilter();
+
+  const contextKey = 'autemn-action-context';
+  function readSession(key) {
+    try { return JSON.parse(sessionStorage.getItem(key)); } catch (e) { return null; }
+  }
+  function reloadWithContext(source, message = '') {
+    const tableWrap = block.querySelector('.table-wrap');
+    const saved = {
+      filter: currentFilter,
+      account: currentAccFilter,
+      actionAccount: currentActionAcc,
+      query: searchInput.value,
+      expanded: !block.classList.contains('collapsed'),
+      month: cal.data.month,
+      scroll: window.scrollY,
+      tableScroll: tableWrap?.scrollTop || 0,
+      tradeScroll: document.querySelector('.trades-scroll')?.scrollTop || 0,
+      id: source?.id,
+      row: source?.closest('[data-action-row]')?.dataset.actionRow,
+      scope: source?.closest('section[id], .card[id]')?.id,
+      action: source?.getAttribute('onclick') || source?.getAttribute('onchange'),
+      detailsOpen: source?.closest('details')?.open,
+      message,
+    };
+    try { sessionStorage.setItem(contextKey, JSON.stringify(saved)); } catch (e) {}
+    location.reload();
+  }
+  function restoreActionContext(saved) {
+    if (!saved) return;
+    currentFilter = saved.filter;
+    const inView = (selector, key, value) =>
+      [...document.querySelectorAll(selector)].some(el => el.dataset[key] === value);
+    currentAccFilter = inView('#acc-chips .chip-acc', 'acc', saved.account)
+      && inView('tr[data-type][data-acc]', 'acc', saved.account) ? saved.account : 'all';
+    currentActionAcc = actionMobile.matches
+      && inView('#acc-mobile-bar .chip-acc', 'acc', saved.actionAccount)
+      && inView('.account-col', 'accGroup', saved.actionAccount) ? saved.actionAccount : 'all';
+    searchInput.value = saved.query;
+    setExpanded(saved.expanded);
+    applyPortfolioChips();
+    applyActionAccFilter();
+    applyFilter();
+    if (saved.month && saved.month !== cal.data.month) openMonth(saved.month);
+
+    const scope = document.getElementById(saved.scope);
+    if (scope?.closest('#tax[hidden]') || document.getElementById(saved.id)?.closest('#tax[hidden]')) {
+      if (saved.message) setStatus(saved.message, 'ok');
+      document.querySelector('#tools .extra-toggle').focus({preventScroll:true});
+      window.scrollTo(0, saved.scroll);
+      return;
+    }
+    const row = saved.row && document.querySelector('[data-action-row="' + CSS.escape(saved.row) + '"]');
+    const area = row || scope;
+    const target = document.getElementById(saved.id) || (saved.action && area && [...area.querySelectorAll('[onclick], [onchange]')].find(
+      node => node.getAttribute('onclick') === saved.action || node.getAttribute('onchange') === saved.action
+    )) || (row?.querySelector('button:not([disabled]), input:not([disabled]), summary')) || scope?.querySelector('h2') || document.getElementById('portfolio-toggle');
+    if (saved.detailsOpen && target?.closest('details')) target.closest('details').open = true;
+    if (saved.message) {
+      const confirmation = el('p', 'action-confirmation', saved.message);
+      confirmation.setAttribute('role', 'status');
+      if (row?.matches('tr')) row.firstElementChild.append(confirmation);
+      else if (row) row.append(confirmation);
+      else if (scope) (scope.querySelector('h2') || scope.firstElementChild).after(confirmation);
+      else setStatus(saved.message, 'ok');
+      setTimeout(() => confirmation.remove(), 6000);
+    }
+    requestAnimationFrame(() => {
+      const tableWrap = block.querySelector('.table-wrap');
+      const tradeScroll = document.querySelector('.trades-scroll');
+      if (tableWrap) tableWrap.scrollTop = saved.tableScroll;
+      if (tradeScroll) tradeScroll.scrollTop = saved.tradeScroll;
+      window.scrollTo(0, saved.scroll);
+      if (target?.getClientRects().length && !target.closest('[inert]')) {
+        if (target.tagName === 'H2') target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
+    });
+  }
+  restoreReportWarning();
+  const savedContext = readSession(contextKey);
+  try { sessionStorage.removeItem(contextKey); } catch (e) {}
+  restoreActionContext(savedContext);
+  if (window.deskReady) window.deskReady(savedContext);
+</script>
+</body>
+</html>

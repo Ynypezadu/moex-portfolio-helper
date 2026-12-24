@@ -1,0 +1,162 @@
+{% macro report(name, title) %}
+<dialog id="{{ name }}-dialog" class="text-dialog report-dialog" aria-labelledby="{{ name }}-title">
+  <div class="report-heading">
+    <h2 class="section-title" id="{{ name }}-title">{{ title }}</h2>
+    <button class="btn btn-quiet btn-sm" type="button" autofocus onclick="this.closest('dialog').close()">Закрыть</button>
+  </div>
+  <div class="journal-text {{ name }}-book" tabindex="0" role="region" aria-labelledby="{{ name }}-title">{{ caller() }}</div>
+</dialog>
+{% endmacro %}
+
+{% macro plan_rows(rows) %}
+  {% for r in rows %}
+    {% if loop.changed(r.date[:4]) %}<h3>{{ r.date[:4] }}</h3>{% endif %}
+    <article class="plan-row">
+      <time datetime="{{ r.date }}">{{ r.ddmm }} · {{ r.weekday }}</time>
+      <div>
+        <b>{{ r.what[0]|upper }}{{ r.what[1:] }}</b>
+        <small>{{ 'Проверит агент' if r.who.startswith('само') else 'Ваше решение · ИИС-3' if r.who == 'ИИС-3' else r.who|capitalize }}</small>
+        {% if r.detail %}<p>{{ r.detail }}</p>{% endif %}
+      </div>
+    </article>
+  {% else %}<p>Ближайших событий нет.</p>{% endfor %}
+{% endmacro %}
+{% call report('plan', 'План') %}
+  {{ plan_rows(project_plan.upcoming) }}
+  {% if project_plan.past %}
+    <details><summary>Прошедшие даты за неделю</summary>{{ plan_rows(project_plan.past) }}</details>
+  {% endif %}
+{% endcall %}
+
+{% call report('journal', 'Журнал проекта') %}
+  {% set overview, sep, history = project_journal.partition('ПО ДАТАМ') %}
+  {% for entry in overview.strip().splitlines() if entry.strip() %}
+    {% if loop.first %}<h3>{{ entry }}</h3>{% else %}<p>{{ entry.lstrip('• ') }}</p>{% endif %}
+  {% endfor %}
+  {% if sep %}
+    {% set entries = history.splitlines()[1:] | map("trim") | select | list %}
+    <h3>Последние изменения</h3>
+    {% for entry in entries[:10] %}<div class="journal-item">{{ entry }}</div>{% endfor %}
+    {% if entries|length > 10 %}
+      <details><summary>Вся предыдущая история</summary>
+        {% for entry in entries[10:] %}<div class="journal-item">{{ entry }}</div>{% endfor %}
+      </details>
+    {% endif %}
+  {% elif not project_journal %}Журнал временно недоступен.{% endif %}
+{% endcall %}
+
+{% macro rub(v) -%}
+  {% if v is number %}<span class="num {{ 'plus' if v > 0 else 'minus' if v < 0 else '' }}">{{ v|signed(0) }} ₽</span>{% else %}нет оценки{% endif %}
+{%- endmacro %}
+{% macro comparison(r, paper=false) %}
+  {% set diff = r.diff_net_rub %}
+  <div class="b-row{% if diff is number and r.n %} {{ 'is-plus' if diff > 0 else 'is-minus' if diff < 0 else '' }}{% endif %}">
+    <b>{% if r.key.startswith('weekly_thesis:') %}Тезис недели · {{ 'внутренняя проверка' if r.key.endswith(':dry') else 'для показа' }}{% else %}{{ r.title.split(' — тихие')[0].split(' — показанные')[0] }}{% endif %}</b>
+    {% if r.key.endswith(':quiet') %} · без уведомления{% elif r.key.endswith(':shown') %} · сигналы для показа{% endif %}
+    {% if r.n %}
+      <p>{{ rub(diff) }} после расчётного налога {{ 'по сравнению с прежней бумагой' if r.estimate else 'относительно фонда' }}</p>
+      {% if r.estimate %}
+        Замен {{ r.n }} · сумма продаж {{ r.invested_rub|money }} ₽
+      {% else %}
+        <div>{{ 'Идей' if paper else 'Сделок' }} {{ r.n }} · {{ 'условная сумма' if paper else 'сумма' }} {{ r.invested_rub|money }} ₽</div>
+        <div>До налога {{ rub(r.result_rub) }}, у фонда {{ rub(r.fund_rub) }}. Разница {{ rub(r.diff_rub) }}.</div>
+      {% endif %}
+    {% else %}<p>Пока недостаточно данных для сравнения.</p>{% endif %}
+    {% for note in r.notes %}<div class="b-note">{{ note }}</div>{% endfor %}
+    {% if r.get('items') %}
+      <details><summary>По бумагам до налога · {{ r['items']|length }} из {{ r.n }}</summary>
+      {% for i in r['items'] %}
+        <div class="journal-item">{{ i.name }} · {{ i.from[8:10] }}.{{ i.from[5:7] }}{% if i.from[:4] != i.to[:4] %}.{{ i.from[:4] }}{% endif %}–{{ i.to[8:10] }}.{{ i.to[5:7] }}.{{ i.to[:4] }}
+          {% if i.open and not r.estimate %} (открыта){% endif %}
+          {% if i.result_rub is number %} · {{ rub(i.result_rub) }}, фонд {{ rub(i.fund_rub) }}{% endif %} · разница {{ rub(i.diff_rub) }}</div>
+      {% endfor %}</details>
+    {% endif %}
+  </div>
+{% endmacro %}
+{% if benefit %}
+{% call report('benefit', 'Книга пользы') %}
+  <p>Сравнение с фондом {{ benefit.fund }} за те же сроки и на те же суммы. Пересчёт раз в неделю · {{ benefit.updated[:10].split('-')|reverse|join('.') }}.</p>
+  {% if benefit.fund_by_rate %}<p class="b-note">Вместо недостающих цен фонда использована ключевая ставка · {{ benefit.fund_by_rate }} раз по всей книге.</p>{% endif %}
+  <h3>Ваши сделки</h3>
+  {% set total = benefit.total %}
+  {% if total.n %}
+    <p class="b-total">{{ rub(total.with_costs_rub) }} относительно фонда после расчётного налога и расходов на нейросети</p>
+    <p>Учтено {{ total.n }} сделок по портфелю и вашим записям. {% if total.open_n %}Открыто {{ total.open_n }}, их оценка ещё изменится.{% endif %}</p>
+    <p>Разница до налога {{ rub(total.diff_rub) }}, после расчётного налога {{ rub(total.diff_net_rub) }}.</p>
+  {% else %}<p>Подтверждённых сделок с данными для расчёта пока нет.</p>{% endif %}
+  {% if benefit.llm_cost_rub %}<p>Расходы на нейросети{% if benefit.llm_since %} с {{ benefit.llm_since[:10].split('-')|reverse|join('.') }}{% endif %} составили {{ benefit.llm_cost_rub|money }} ₽.</p>{% endif %}
+  <p class="b-note">В расчёте для каждой прибыльной операции вычитаем 13% и так же считаем фонд. Убытки не уменьшают этот налог, поэтому преимущество может исчезнуть. Фактический налог смотрите в отчёте брокера. Дивиденды по вашим сделкам с акциями не учтены.</p>
+  {% for r in benefit.real if not r.estimate %}{{ comparison(r) }}{% endfor %}
+  {% if benefit.pending and benefit.pending.n %}
+    <p>Ждём подтверждения по отчёту ВТБ · {{ benefit.pending.n }} на {{ benefit.pending.amount_rub|money }} ₽ ({{ benefit.pending.names|join(', ') }}). В итог не входят.</p>
+  {% endif %}
+  {% if benefit.pending and benefit.pending.unclear_n %}<p>Не удалось проверить по отчёту · {{ benefit.pending.unclear_n }}. Из итога исключены.</p>{% endif %}
+  {% for r in benefit.real if r.estimate %}
+    <h3>Оценка замен вне итога</h3>{{ comparison(r) }}
+  {% endfor %}
+  <h3>Как сработали бы идеи</h3>
+  <p>Модель отводит по {{ benefit.paper_rub|money }} ₽ на идею. «Без уведомления» означает внутреннюю проверку. «Для показа» означает, что идея попала в список сигналов. Ни одна из этих отметок не подтверждает покупку или продажу.</p>
+  <p>Прогноз падения проверяем как условную сделку на снижение. Сроки могут пересекаться. Сумма всех идей не показывает, сколько денег у вас было или сколько вы могли заработать.</p>
+  {% if not benefit.alerts_excluded %}<p>В этом старом расчёте к сигналам для показа могли попасть предупреждения о риске. При следующем пересчёте они будут исключены.</p>{% endif %}
+  <p class="b-note">{{ 'Текущая версия правил' if benefit.versions_scope == 'current_rule' else 'Все версии правил' }}. </p>
+  {% for r in benefit.paper %}{{ comparison(r, true) }}{% else %}<p>Завершённых проверок пока нет.</p>{% endfor %}
+  {% if benefit.quality %}
+  <details>
+    <summary>Какие сигналы обгоняли LQDT</summary>
+    <p class="b-note">Сравнение до налога за одинаковые даты после модельных издержек. Каждый сигнал имеет одинаковый вес. Здесь только оценённые идеи и рублёвый подбор облигаций. Для облигаций берём первую цену закрытия после дня сигнала, учитываем купоны и две комиссии. Повторы выпуска в один день считаем один раз на версию. Без обеих цен фонда сравнение пропускаем.</p>
+    {% set ns = namespace(prev_group=none) %}
+    {% for g in benefit.quality %}
+      {% if loop.changed(g.source) %}<h3>{{ g.source }}</h3>{% endif %}
+      {% set grp_key = g.source ~ '|' ~ g.title %}
+      {% set new_group = (grp_key != ns.prev_group) %}
+      {% set ns.prev_group = grp_key %}
+      <div class="b-row">
+        <b>{{ g.title }}</b> · {{ g.term }} · {{ g.rev }}{% if g.archived %} <span class="b-archived">{{ g.status_label or 'отключено · архив' }}</span>{% endif %}
+        {% if g.archived and g.status_note and new_group %}<div class="b-note">{{ g.status_note }}</div>{% endif %}
+        {% if g.n %}
+          <div>Лучше фонда {{ g.wins }} из {{ g.n }}{% if g.ties %} · наравне {{ g.ties }}{% endif %}</div>
+          <div>Средняя разница {{ '%+.2f'|format(g.mean) }} п.п. · медиана {{ '%+.2f'|format(g.median) }} п.п.</div>
+          {% if g.n < 20 %}<div class="b-note">Мало наблюдений для вывода</div>{% endif %}
+        {% endif %}
+        {% if g.pending %}<div class="b-note">Ждём окончания срока · {{ g.pending }}</div>{% endif %}
+        {% if g.missing %}<div class="b-note">Не хватает данных · {{ g.missing }}</div>{% endif %}
+      </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+  {% if benefit.waiting %}
+    <details><summary>Что ещё ждёт оценки</summary>{% for w in benefit.waiting %}<p>{{ w.title }} · {{ w.why }}</p>{% endfor %}</details>
+  {% endif %}
+{% endcall %}
+{% endif %}
+
+<dialog id="scheme-dialog" class="text-dialog scheme-dialog" aria-labelledby="scheme-title">
+  <div class="report-heading scheme-head">
+    <div class="scheme-title-wrap">
+      <h2 class="section-title" id="scheme-title">Схема агента</h2>
+    </div>
+    <div class="scheme-toolbar" role="toolbar" aria-label="Управление схемой">
+      <div class="chips scheme-filters" role="group" aria-label="Фильтр механизмов">
+        <button class="chip" type="button" data-scheme-filter="all" aria-pressed="true">Все</button>
+        <button class="chip" type="button" data-scheme-filter="active" aria-pressed="false">Работают</button>
+        <button class="chip" type="button" data-scheme-filter="warn" aria-pressed="false">Внимание</button>
+        <button class="chip" type="button" data-scheme-filter="off" aria-pressed="false">Отключены</button>
+      </div>
+      <div class="scheme-zoom" role="group" aria-label="Масштаб">
+        <button class="btn btn-quiet btn-sm" type="button" id="scheme-zoom-out" title="Отдалить (−)" aria-label="Отдалить">−</button>
+        <span id="scheme-zoom-pct" class="scheme-zoom-pct">100%</span>
+        <button class="btn btn-quiet btn-sm" type="button" id="scheme-zoom-in" title="Приблизить (+)" aria-label="Приблизить">+</button>
+        <button class="btn btn-quiet btn-sm" type="button" id="scheme-fit" title="Вписать всю схему (0)">Вписать</button>
+        <button class="btn btn-quiet btn-sm" type="button" id="scheme-refresh" title="Обновить статусы с сервера">Обновить</button>
+      </div>
+      <button class="btn btn-quiet btn-sm" type="button" autofocus onclick="this.closest('dialog').close()">Закрыть</button>
+    </div>
+  </div>
+  <div id="scheme-error" role="alert" hidden></div>
+  <div id="scheme-stage" class="scheme-stage">
+    <svg id="scheme-svg" class="scheme-svg" role="group" aria-label="Граф механизмов и связей агента"></svg>
+  </div>
+  <aside id="scheme-inspector" class="scheme-inspector" aria-live="polite">
+    <p class="muted">Нажмите на любой блок схемы, чтобы увидеть, что он делает, что включено сейчас и с чем он связан.</p>
+  </aside>
+</dialog>

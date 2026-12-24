@@ -1,0 +1,108 @@
+{% macro glyph(key) -%}
+<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="{{ {
+    'more':'M4 12h.1M12 12h.1M20 12h.1',
+    'calendar':'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 3h2',
+    'brief':'M4 7h16q2 0 2 2v10H2V9q0-2 2-2M8 7V4h8v3M2 12q10 3 20 0M12 12v3',
+    'flag':'M4 21V4C9 0 14 8 20 4v10c-6 4-11-4-16 0',
+    'alert':'M12 3 2 21h20L12 3Zm0 6v5m0 3v.1',
+    'down':'M6 9l6 6 6-6',
+    'close':'M6 6l12 12M6 18 18 6',
+    'plus':'M5 12h14M12 5v14',
+    'chart':'M10 3a9 9 0 1 0 11 11H10ZM14 2v8h8a9 9 0 0 0-8-8Z'
+  }[key] }}"/>
+</svg>
+{%- endmacro %}
+<a href="#dashboard" class="skip-main">К содержанию</a>
+<header id="mast">
+  <a href="#start" class="wordmark" aria-label="Autemn, к началу">
+    <svg class="brand-stag" viewBox="0 0 44 40" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M27.6 10.6 C26.8 7.6 27.6 4.6 30.2 2.4"/>
+        <path d="M27.6 7.4 L24.5 5.2"/>
+        <path d="M28.6 5.4 L31.8 4.4"/>
+        <path d="M29.4 10.6 C30.4 8.0 32.0 6.2 34.4 5.0"/>
+        <path d="M31.6 7.4 L33.8 8.0"/>
+      </g>
+      <path fill="currentColor" opacity=".74" d="M9 21 Q10 25 6.1 26.4 L4.9 26.8 Q4.3 30 1.8 33.4 L3.9 33.3 L4 32.2 L6.5 28.5 Q11.2 27.1 13.7 23 Z"/>
+      <path fill="currentColor" d="M8.3 20.6 Q5.6 20.8 5 17.8 Q7.2 17.9 9.5 19.2
+        C11.8 17.2 15 18.2 18.2 18.4 Q21 18.6 23.1 17.6
+        C24.4 16.4 25.5 13.8 27.2 11.6 L26.1 10.3 Q25 8.5 27 9.2 L29.6 10.2 L30.8 11.2
+        L33.4 11.6 C36.8 11.9 36.7 14.3 34.4 14.7 L30.2 15.6 Q29 18.2 28.2 21.9
+        L31.3 24.8 Q33 26.5 31.8 28.4 L30.3 30.8 L28.7 30.1 L29.9 28.4 Q30.7 27.1 29.6 26.2
+        L27 23.8 Q26 25 24.2 25.2 L22 30.3 L22.8 34.2 L24.1 35.8 L21.5 35.8
+        L20.3 30.3 L21.1 25.8 Q18.1 26.3 14.9 25.4 Q14.6 27.5 11.6 29.6
+        L13.6 34.2 L15.2 35.6 L12.5 35.6 L9.5 29.5 Q11.6 27.3 10.2 25.9 Q7.7 23.5 8.3 20.6Z"/>
+      <path d="M28.2 29.9 L30.6 30.9 L29.8 32.5 L27.6 31.6 Z" fill="#c8d6df" stroke="var(--bg-low)" stroke-width=".95" stroke-linejoin="round"/>
+      <path d="M28.6 30.4 L30.0 31.0" stroke="#ffffff" stroke-width=".75" stroke-linecap="round"/>
+      <polygon points="32.2,33.4 34.1,35.6 32.2,37.8 30.3,35.6" fill="var(--brand)"/>
+      <polygon points="37.2,34.4 38.7,36.1 37.2,37.8 35.7,36.1" fill="var(--crit)"/>
+      <polygon points="27.8,34.9 29.0,36.3 27.8,37.7 26.6,36.3" fill="var(--lilac)"/>
+      <polygon points="35.3,31.3 36.2,32.5 35.3,33.7 34.4,32.5" fill="var(--warn)"/>
+    </svg>Autemn
+  </a>
+  <h1 class="mast-day"><time id="local-day"></time></h1>
+  <div id="market"></div>
+  <div id="tools">
+    <button class="icon-btn extra-toggle" type="button" aria-label="Инструменты и настройки" title="Инструменты и настройки" popovertarget="extras">{{ glyph('more') }}</button>
+  </div>
+</header>
+<div id="extras" role="group" aria-label="Инструменты" class="fly" popover>
+  <strong>Инструменты</strong>
+  <div id="diagnostics"></div>
+</div>
+<main id="dashboard" tabindex="-1">
+  <div id="messages"></div>
+  <div id="system-line"></div>
+  {% if not has_report %}
+  <section id="welcome" class="pane">
+    {{ glyph('brief') }}
+    <h2>Добавьте первый отчёт ВТБ</h2>
+    <p>Выберите один или два файла .xlsx — по одному для брокерского счёта и ИИС-3.</p>
+    <button class="btn btn-primary" type="button" onclick="document.getElementById('btn-upload').click()">Выбрать отчёт</button>
+  </section>
+  {% endif %}
+  <div id="work">
+    <div id="balances">
+      <section class="summary-grid pane" aria-label="Счета и доходность">
+        <div id="equity"></div>
+        <div id="metrics"></div>
+      </section>
+      <div id="plan-slot"></div>
+    </div>
+    <aside id="rail" aria-label="Цели и выплаты"></aside>
+  </div>
+  <div id="today">
+      {% if risk and risk.rows %}
+      {% set flags = risk.rows | rejectattr('level', 'equalto', 'good') | list %}
+      {% if flags %}
+      <section id="risk-list" class="pane" aria-label="Риски портфеля">
+        {% for flag in flags | sort(attribute="level") %}
+        <details class="risk-{{ flag.level }}">
+          <summary>{{ glyph('alert') }}<span>{{ flag.title }}</span><b>{{ flag.value }}</b>{{ glyph('down') }}</summary>
+          <p>{{ flag.note }}</p>
+        </details>
+        {% endfor %}
+      </section>
+      {% endif %}
+      {% endif %}
+  </div>
+  <div id="follow-up"></div>
+</main>
+<dialog id="ldv-editor" class="text-dialog" aria-labelledby="ldv-heading">
+  <form>
+    <div class="topic"><h2 id="ldv-heading">Дата покупки</h2>
+      <button class="icon-btn" type="button" aria-label="Закрыть" onclick="this.closest('dialog').close()">{{ glyph('close') }}</button>
+    </div>
+    <p id="ldv-name"></p>
+    <label>Для расчёта льготы долгосрочного владения
+      <input type="date" required>
+    </label>
+    <p role="alert"></p>
+    <div class="topic"><button type="button" class="btn btn-quiet">Сбросить дату</button><button type="submit" class="btn btn-primary">Сохранить</button></div>
+  </form>
+</dialog>
+<dialog id="field-help" class="text-dialog" aria-label="Пояснение к расчёту">
+  <form method="dialog"><button class="icon-btn" aria-label="Закрыть">{{ glyph('close') }}</button></form>
+  <p></p>
+</dialog>

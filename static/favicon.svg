@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2=".42" y2=".42" spreadMethod="reflect">
+      <stop offset="0" stop-color="#080A45"/>
+      <stop offset=".28" stop-color="#2328C8"/>
+      <stop offset=".6" stop-color="#3A40EE"/>
+      <stop offset=".82" stop-color="#5359FF"/>
+      <stop offset=".93" stop-color="#A4A9FF"/>
+      <stop offset="1" stop-color="#6A70FF"/>
+    </linearGradient>
+    <filter id="swirl" x="-30%" y="-30%" width="160%" height="160%">
+      <feTurbulence type="fractalNoise" baseFrequency=".022" numOctaves="2" seed="11"/>
+      <feDisplacementMap in="SourceGraphic" scale="44" xChannelSelector="R" yChannelSelector="B"/>
+    </filter>
+    <filter id="sh" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1.6" flood-color="#05072E" flood-opacity=".55"/>
+    </filter>
+    <clipPath id="c"><rect width="64" height="64" rx="15"/></clipPath>
+  </defs>
+  <g clip-path="url(#c)">
+    <rect width="64" height="64" fill="#2A2FE0"/>
+    <rect x="-24" y="-24" width="112" height="112" fill="url(#g)" filter="url(#swirl)"/>
+  </g>
+  <rect x="28.5" y="15" width="7" height="34" rx="3.5" fill="#fff" filter="url(#sh)"/>
+</svg>

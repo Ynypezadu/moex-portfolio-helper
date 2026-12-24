@@ -1,0 +1,10 @@
+# Границы по версиям с сервера: новый мажорный выпуск (например, APScheduler 4) не сломает выкладку
+fastapi>=0.162,<1
+uvicorn[standard]>=0.54,<1
+openpyxl>=3.1,<4
+httpx>=0.28,<0.29
+openai>=3.37,<4
+python-dotenv>=1.2,<2
+python-multipart>=0.0.32,<0.1
+apscheduler>=3.11,<4
+jinja2>=3.1,<4
