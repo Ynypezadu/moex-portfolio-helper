@@ -33,7 +33,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
+python -m uvicorn run:app --host 127.0.0.1 --port 8000
 ```
 
 Откройте `http://127.0.0.1:8000` и загрузите вымышленные демо-отчёты из папки `examples/` (можно сразу оба файла вместе):

@@ -102,7 +102,7 @@ def test_parse_broker_vs_iis3_and_rejects_slash_subaccount(tmp_path):
 
 
 def test_parse_demo_vtb_reports():
-    examples = Path(__file__).parent / "examples"
+    examples = Path(__file__).resolve().parent.parent / "examples"
     for fname, acc_id, acc_type in [
         ("demo_vtb_bs.xlsx", "DEMOBS", "broker"),
         ("demo_vtb_iis.xlsx", "DEMOIS", "iis3"),

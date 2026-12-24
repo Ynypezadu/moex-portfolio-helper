@@ -492,7 +492,7 @@ def test_p8_fx_yield_is_before_tax_in_text_and_row_and_template():
     text = bp.format_text({"basis": "report", "report_date": "2026-11-12"}, fin["picks"], 150_000)
     line = [ln for ln in text.splitlines() if "Вал" in ln][0]
     assert "до налога" in line and "после налога" not in line and "облагается 13%" in line
-    html = open("templates/index.html", encoding="utf-8").read()
+    html = open("src/templates/index.html", encoding="utf-8").read()
     assert "юанях" in html and "долларах" in html and ", до налога" in html and "в валюте, после налога" not in html and "налог 13%" in html
 
 

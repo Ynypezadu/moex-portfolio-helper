@@ -87,7 +87,7 @@ WorkingDirectory=/opt/invest-agent
 Environment=PYTHONUNBUFFERED=1
 Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EnvironmentFile=/opt/invest-agent/.env
-ExecStart=/opt/invest-agent/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1
+ExecStart=/opt/invest-agent/.venv/bin/uvicorn run:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=on-failure
 RestartSec=10
 
@@ -107,7 +107,7 @@ cp "$PROJECT_DIR/deploy/invest-agent.service.d/10-loopback.conf" \
   || cat > "/etc/systemd/system/${SERVICE_NAME}.d/10-loopback.conf" <<'DROPIN'
 [Service]
 ExecStart=
-ExecStart=/opt/invest-agent/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1
+ExecStart=/opt/invest-agent/.venv/bin/uvicorn run:app --host 127.0.0.1 --port 8000 --workers 1
 DROPIN
 
 # Создаём пользователя, если нужно

@@ -27,7 +27,7 @@ def test_system_graph_static_integrity():
     assert len(node_ids) == len(set(node_ids)) >= 18
     id_set = set(node_ids)
 
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent / "src"
     for n in system_graph.NODES:
         assert n["column"] in col_ids
         for field in ("title", "short", "how", "schedule"):

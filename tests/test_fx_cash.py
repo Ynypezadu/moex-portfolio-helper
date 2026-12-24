@@ -122,7 +122,7 @@ def test_e_site_line_hidden_when_report_date_differs_or_old():
 
 
 def test_template_renders_fx_line_without_rows():
-    html = open("templates/index.html", encoding="utf-8").read()
+    html = open("src/templates/index.html", encoding="utf-8").read()
     assert "bond_pick.fx_cash_lines" in html and "{% if bond_pick.rows %}" in html
 
 

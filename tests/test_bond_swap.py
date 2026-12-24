@@ -1277,7 +1277,7 @@ def test_mark_reason_for_sign_A_shows_two_caps_and_excess():
 
 def test_index_html_shows_updated_issuer_caps():
     from pathlib import Path
-    html = (Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    html = (Path(__file__).resolve().parent.parent / "src" / "templates" / "index.html").read_text(encoding="utf-8")
     assert "AAA 5%, AA+…AA− 3%, A+…A 1,5%, A− 1%" not in html
 
 
