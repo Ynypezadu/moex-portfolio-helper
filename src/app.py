@@ -1479,6 +1479,10 @@ def _refresh_dashboard_market() -> None:
             _get_cached_moex_index_change(max_age_seconds=idx_ttl)
         except Exception as exc:  # noqa: BLE001
             print(f"[app] background moex index update failed: {exc}")
+        try:
+            index_curve.ensure_extras_warmed()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[app] background extra index curves warmup failed: {exc}")
         _site_key_rate(None)
         try:
             seen_fx: set[str] = set()
@@ -3850,6 +3854,7 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             "bond_sells": sell_items,
             "imoex_curve": index_curve.site_points(),
             "imoex_day_curve": index_curve.site_day_points(),
+            "extra_index_curves": index_curve.site_extra_curves(),
             "bond_marks": marks,
             "benefit": benefit_book.site_view(),
             "project_journal": _project_journal(),

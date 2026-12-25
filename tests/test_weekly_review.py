@@ -837,11 +837,15 @@ def test_weekly_review_reads_filtered_raw_and_disclosures_with_heartbeat(tmp_pat
     assert len(view["sources"]) == 4
     assert {s["name"] for s in view["sources"]} == {"Биржа", "АЗИПИ", "Рейтинги", "ФНС"}
 
-    # Промпт для не-брокера: без жёстких числовых потолков, с лёгким пояснением и защитой от путаницы тикеров
+    # Промпт для не-брокера: фокус на портфеле, лимит на события вне портфеля и ids, защита от путаницы тикеров
     assert "не брокера" in wr.SYSTEM
     assert "простым человеческим языком" in wr.SYSTEM
     assert "Не путай похожие названия" in wr.SYSTEM
     assert "до 15" not in wr.SYSTEM and "до 10" not in wr.SYSTEM
+    assert "объедини до 5 ids повторных публикаций" in wr.SYSTEM
+    assert "не более 6 самых главных" in wr.SYSTEM
+    assert "не более 5 id на один факт" in wr.SYSTEM
+    assert "не генерируй списки и последовательности подряд идущих номеров" in wr.SYSTEM
     assert wr._RAW_KEYWORDS_RE.search("Минфин утвердил бюджет РФ и нефтяные пошлины")
     assert wr._RAW_KEYWORDS_RE.search("Газпром нарастил добычу") and not wr._RAW_KEYWORDS_RE.search("Открылся новый магазин техники")
     long_summary = "Ставка выросла. " + ("Пояснение для держателя облигаций. " * 12)

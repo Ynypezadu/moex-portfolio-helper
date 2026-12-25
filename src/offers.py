@@ -30,6 +30,12 @@ PUT_RISK_PRICE_MAX = 98.0  # признак №13: цена ниже 98% за <=
 PUT_RISK_PRICE_MIN = 75.0
 PUT_TYPES = {"оферта", "оферта (состоялось)", "оферта (дефолт)", "оферта (технический дефолт)"}
 CALL_TYPES = {"call", "call option", "call-опцион", "колл-оферта", "досрочное погашение"}
+NON_PUT_TYPES = {
+    "оферта (отменено)",
+    "оферта/погашение",
+    "оферта/погашение(отменено)",
+    "оферта/погашение (отменено)",
+}
 RUB = {"RUB", "SUR", "RUR"}
 LOW_RUB_COUPON = 5.0
 
@@ -57,6 +63,7 @@ def offer_info(isin: str, offer_date: str) -> dict[str, Any]:
     offer_types = {str(o.get("offertype") or "").strip().lower() for o in matching}
     is_put = bool(offer_types & PUT_TYPES) and offer_types <= PUT_TYPES
     is_call = bool(offer_types) and offer_types <= CALL_TYPES
+    is_non_put = bool(offer_types) and not is_call and offer_types <= (CALL_TYPES | NON_PUT_TYPES)
     offer = matching[0] if is_put and all(row == matching[0] for row in matching) else {}
     next_put_dates = [
         o["offerdate"] for o in offers
@@ -77,7 +84,7 @@ def offer_info(isin: str, offer_date: str) -> dict[str, Any]:
     new_rate = (_clean_float(first.get("valueprc"))
                 if start and event <= start < date.fromisoformat(first["coupondate"]) else None)
     return {
-        "kind": "put" if is_put else "call" if is_call else None,
+        "kind": "put" if is_put else "call" if is_call else "non_put" if is_non_put else None,
         "authoritative_absence": not matching and any(row.get("isin") == isin and _day(row.get("offerdate"))
                                                        for row in offers),
         "faceunit": offer.get("faceunit"),
@@ -785,7 +792,7 @@ def _run_offer_advisor(portfolio: list[dict[str, Any]] | None) -> int:
             except Exception as exc:  # noqa: BLE001
                 print(f"[offers] Мосбиржа {isin}: {type(exc).__name__}")
                 info = None
-            if info and info.get("kind") == "call":
+            if info and info.get("kind") in ("call", "non_put"):
                 moex_cache.pop(event_key, None)
                 for old in prior:
                     db.hide_idea(old["id"])

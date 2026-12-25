@@ -10,6 +10,7 @@
   --crit:#cd5250; --crit-ink:#ae3531; --crit-soft:#fff0ee;
   --warn:#bf7a1a; --warn-ink:#935808; --warn-soft:#fff6e2;
   --s-bond:#54928a; --s-stock:#628bc0; --s-other:#8299ac; --s-coupon:var(--good);
+  --curve-rgbi:#3b78b8; --curve-rvi:#c8821c;
   --lilac:#6249a5; --violet-wash:#f1edfc; --stale:#94441c; --stale-hover:#7d3611;
   --radius:16px; --pad:21px; --gap:16px;
   --shade:0 2px 3px #16252503,0 1px 2px #16252502;
@@ -24,6 +25,7 @@
   --good:#52cfa7; --good-ink:#73dfba; --good-soft:#183a32;
   --crit:#f47e78; --crit-ink:#ff9890; --crit-soft:#402628;
   --warn:#dfaf5d; --warn-ink:#f6c37c; --warn-soft:#392e1e;
+  --curve-rgbi:#6da8ea; --curve-rvi:#e6b45a;
   --lilac:#c5b7ff; --violet-wash:#302c46; --stale:#ffb48c; --stale-hover:#ffceae;
 }
 }
@@ -128,11 +130,17 @@
 #market .index-spark {display:flex;max-width:none;min-width:0;width:100%;padding:0;flex:0 1 auto;gap:3px}
 #market .spark-head {column-gap:7px;font-size:12px}
 #market .spark-head b {font-size:17px}
-#market .spark-svg {height:31px}
+#market .spark-series.is-secondary {transition:opacity .15s}
+#market .spark-series.is-secondary[data-series="RGBI"] {opacity:.30}
+#market .spark-series.is-secondary[data-series="RVI"] {opacity:.26}
+#market .spark-svg:hover .spark-series.is-secondary {opacity:.58}
+#market .spark-svg {height:42px}
 #market .spark-years {gap:1px}
 #market .spark-years button {border-radius:6px;min-height:27px;min-width:27px}
 #market .regime-line {font-size:11px;color:var(--muted);font-weight:500;line-height:1.2}
-#market .spark-tip {padding:4px 6px;top:30px}
+#market .spark-tip {display:inline-flex;align-items:center;gap:6px;padding:3px 8px;top:calc(100% + 2px);right:0;white-space:nowrap;pointer-events:none;max-width:100%;overflow:hidden;box-shadow:var(--shade);z-index:5}
+#market .spark-tip-item {display:inline-flex;align-items:center;gap:3px}
+#market .spark-tip-dot {display:inline-block;width:6px;height:6px;border-radius:50%;flex-shrink:0}
 #work {display:grid;grid-template-columns:minmax(0,2fr) minmax(340px,1fr);gap:var(--gap);align-items:stretch}
 .topic {justify-content:space-between;gap:10px}
 #risk-list {padding:5px var(--pad);font-size:14px}
@@ -264,8 +272,6 @@ summary::-webkit-details-marker {display:none}
   #market .spark-years {gap:0}
   #market .spark-years button {padding:2px 6px}
   #market #spark-period {display:none}
-  #market #spark-name {font-size:0}
-  #market #spark-name::before {content:"IMOEX";font-size:12px}
   #dashboard .available {width:100%;margin:0 auto 0 0}
 }
 @media(max-width:1079px) {
@@ -353,9 +359,7 @@ summary::-webkit-details-marker {display:none}
   #market .spark-head b {font-size:15px}
   #market .spark-years {gap:2px}
   #market .spark-years button {padding-inline:5px;min-height:31px}
-  #market .spark-svg {height:34px}
-  #market #spark-name {font-size:0}
-  #market #spark-name::before {content:"IMOEX";font-size:12px}
+  #market .spark-svg {height:40px}
   #market #spark-period,#market #spark-years-word {display:none}
   #market .spark-chg {font-size:12px}
   #market .regime-line {font-size:11px}
@@ -452,7 +456,7 @@ summary::-webkit-details-marker {display:none}
 #market .spark-years {background:var(--surface-3);padding:2px;border-radius:8px}
 #market .spark-years [aria-pressed=true] {background:var(--surface);box-shadow:var(--shade);border-color:transparent}
 #market .spark-years button {min-height:23px}
-#market .spark-tip {z-index:3;top:24px}
+#market .spark-tip {z-index:5}
 #balances:has(.summary-grid[hidden]):has(#plan-slot[hidden]) {display:none}
 #work:has(.summary-grid[hidden]):has(#plan-slot[hidden]) {grid-template-columns:1fr}
 /* Три общие строки для рублей и Bybit. Пояснения занимают отдельную строку. */
@@ -519,7 +523,7 @@ summary::-webkit-details-marker {display:none}
   #tools {grid-column:3;grid-row:1}
   #market {grid-column:1/-1;padding:5px 0 0;border:0}
   #market .index-spark {display:grid;grid-template-columns:minmax(320px,1fr) minmax(150px,1fr);gap:4px 18px;align-items:center}
-  #market .spark-svg {grid-area:1/2/3/3;height:45px}
+  #market .spark-svg {grid-area:1/2/3/3;height:48px}
   #market .regime-line {display:block;margin-top:3px}
   #rail:has(>:only-child) {grid-template-columns:1fr}
   #rail #target-portfolio {grid-template-columns:1fr;justify-items:center;gap:12px}
@@ -529,7 +533,7 @@ summary::-webkit-details-marker {display:none}
 @media(max-width:760px) {
   #mast {gap:6px 10px}
   #market .index-spark {display:flex;gap:2px}
-  #market .spark-svg {height:32px}
+  #market .spark-svg {height:40px}
   #local-day {white-space:normal;line-height:1.25}
   #rail #target-portfolio {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   #rail .ring-detail {justify-items:start;text-align:left}

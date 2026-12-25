@@ -101,7 +101,7 @@
   document.addEventListener('visibilitychange', conceal);
   window.addEventListener('blur', conceal);
   window.addEventListener('pagehide', conceal);
-  move('#market', '#index-spark', '#imoex-data', '#imoex-day-data', '#market-regime');
+  move('#market', '#index-spark', '#imoex-data', '#imoex-day-data', '#extra-curves-data', '#market-regime');
   all('#market button[data-years]').forEach(button => {
     const n = button.dataset.years;
     if (/^\d+$/.test(n)) button.textContent = n + (n === '5' ? ' л' : ' г');

@@ -825,6 +825,7 @@
     </div>
     <script id="imoex-data" type="application/json">{{ imoex_curve | tojson }}</script>
     <script id="imoex-day-data" type="application/json">{{ imoex_day_curve | tojson }}</script>
+    <script id="extra-curves-data" type="application/json">{{ extra_index_curves | tojson }}</script>
     {% endif %}
     <div class="topbar-actions">
       {% if music_tracks %}
@@ -1929,84 +1930,240 @@
     let all;
     try { all = JSON.parse(dataEl.textContent); } catch (e) { return; }
     const svg = document.getElementById('spark-svg');
-    const W = Math.floor(svg.getBoundingClientRect().width), H = Math.round(svg.getBoundingClientRect().height) || 46, PAD = 4;
+    const W = Math.floor(svg.getBoundingClientRect().width), H = Math.round(svg.getBoundingClientRect().height) || 42, PAD = 4;
     if (!all || all.length < 2 || W < 80) { box.classList.add('is-hidden'); return; }
     box.classList.remove('is-hidden');
     box.querySelectorAll('.spark-years button').forEach(btn =>
       btn.setAttribute('aria-pressed', btn.dataset.years === sparkYears ? 'true' : 'false'));
-    let pts;
+
+    const validPts = arr => Array.isArray(arr)
+      ? arr.filter(p => Array.isArray(p) && typeof p[0] === 'string' && p[0].length > 0 && typeof p[1] === 'number' && Number.isFinite(p[1]) && p[1] > 0)
+      : [];
+    const dailyAll = validPts(all);
+    if (dailyAll.length < 2) { box.classList.add('is-hidden'); return; }
+
+    let imoexPts;
+    let useIntraday = false;
+    let dayKey = '';
     if (sparkYears === '1d') {
       const dayEl = document.getElementById('imoex-day-data');
       let dayPts = [];
-      try { if (dayEl) dayPts = JSON.parse(dayEl.textContent) || []; } catch (e) {}
-      pts = dayPts.length >= 2 ? dayPts : all.slice(-2);
+      try { if (dayEl) dayPts = validPts(JSON.parse(dayEl.textContent)); } catch (e) {}
+      if (dayPts.length >= 2) {
+        imoexPts = dayPts;
+        useIntraday = true;
+        dayKey = String(dayPts[0][0]).slice(0, 10);
+      } else {
+        imoexPts = dailyAll.slice(-2);
+      }
     } else {
-      const from = new Date(all[all.length - 1][0] + 'T00:00:00Z');
+      const from = new Date(dailyAll[dailyAll.length - 1][0] + 'T00:00:00Z');
       if (sparkYears === '1m') {
         from.setUTCDate(from.getUTCDate() - 30);
       } else {
         from.setUTCFullYear(from.getUTCFullYear() - Number(sparkYears));
       }
       const iso = from.toISOString().slice(0, 10);
-      pts = all.filter(p => p[0] >= iso);
-      if (pts.length < 2) pts = all.slice(-2);
+      imoexPts = dailyAll.filter(p => p[0] >= iso);
+      if (imoexPts.length < 2) imoexPts = dailyAll.slice(-2);
     }
-    const label = SPARK_LABELS[sparkYears];
-    const vals = pts.map(p => p[1]);
-    const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
-    const x = i => (i / (pts.length - 1)) * (W - 4) + 2;
-    const y = v => PAD + (1 - (v - lo) / span) * (H - 2 * PAD);
-    const first = vals[0], last = vals[vals.length - 1], chg = (last / first - 1) * 100, up = chg >= 0;
-    const color = up ? 'var(--good)' : 'var(--crit)';
-    let line = '';
-    pts.forEach((p, i) => { line += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p[1]).toFixed(1); });
-    const area = line + 'L' + x(pts.length - 1).toFixed(1) + ' ' + H + 'L' + x(0).toFixed(1) + ' ' + H + 'Z';
-    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    svg.innerHTML =
-      '<defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">' +
-      '<stop offset="0" stop-color="' + color + '" stop-opacity=".28"/><stop offset="1" stop-color="' + color + '" stop-opacity="0"/>' +
-      '</linearGradient></defs>' +
-      '<line x1="0" x2="' + W + '" y1="' + y(first).toFixed(1) + '" y2="' + y(first).toFixed(1) + '" stroke="var(--axis)" stroke-dasharray="2 4" stroke-width="1"/>' +
-      '<path d="' + area + '" fill="url(#spark-fill)"/>' +
-      '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>' +
-      '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last).toFixed(1) + '" r="5" fill="' + color + '" opacity=".22"/>' +
-      '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last).toFixed(1) + '" r="2.4" fill="' + color + '"/>' +
-      '<g id="spark-hover" style="display:none"><line id="spark-vline" y1="0" y2="' + H + '" stroke="var(--muted)" stroke-width="1" opacity=".5"/>' +
-      '<circle id="spark-hdot" r="3" fill="var(--ink)"/></g>';
-    const fmt = v => v.toLocaleString('ru-RU', { maximumFractionDigits: 0 });
+    const minKey = imoexPts[0][0];
+    const maxKey = imoexPts[imoexPts.length - 1][0];
+
+    let extraRaw = {};
+    const extraEl = document.getElementById('extra-curves-data');
+    if (extraEl) {
+      try { extraRaw = JSON.parse(extraEl.textContent) || {}; } catch (e) { extraRaw = {}; }
+    }
+    const pickExtra = code => {
+      const raw = extraRaw[code];
+      if (!raw || typeof raw !== 'object') return [];
+      if (useIntraday) {
+        const dp = validPts(raw.day_points);
+        if (dp.length < 2 || String(dp[0][0]).slice(0, 10) !== dayKey) return [];
+        return dp.filter(p => String(p[0]).slice(0, 10) === dayKey);
+      }
+      const pts = validPts(raw.points).filter(p => p[0] >= minKey && p[0] <= maxKey);
+      return pts.length >= 2 ? pts : [];
+    };
+
+    const rgbiPts = pickExtra('RGBI');
+    const rviPts = pickExtra('RVI');
+    const hasExtras = rgbiPts.length >= 2 || rviPts.length >= 2;
+
+    const fmtInt = v => v.toLocaleString('ru-RU', { maximumFractionDigits: 0 });
+    const fmt1 = v => v.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const fmtPct = (chg, up) => (up ? '+' : '−') + Math.abs(chg).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%';
     const fdate = d => d.length > 10
       ? d.slice(8, 10) + '.' + d.slice(5, 7) + ' ' + d.slice(11, 16)
       : d.slice(8, 10) + '.' + d.slice(5, 7) + '.' + d.slice(0, 4);
-    document.getElementById('spark-last').textContent = fmt(last);
+
+    const imFirst = imoexPts[0][1], imLast = imoexPts[imoexPts.length - 1][1];
+    const imChg = imFirst > 0 ? (imLast / imFirst - 1) * 100 : 0, imUp = imChg >= 0;
+    const imColor = imUp ? 'var(--good)' : 'var(--crit)';
+
+    const seriesDefs = [
+      { code: 'IMOEX', pts: imoexPts, color: imColor, width: 1.7, opacity: 1, primary: true, fmt: fmtInt },
+    ];
+    if (rgbiPts.length >= 2) {
+      seriesDefs.push({ code: 'RGBI', pts: rgbiPts, color: 'var(--curve-rgbi)', width: 1.0, opacity: 1, primary: false, fmt: fmt1 });
+    }
+    if (rviPts.length >= 2) {
+      seriesDefs.push({ code: 'RVI', pts: rviPts, color: 'var(--curve-rvi)', width: 1.0, opacity: 1, primary: false, fmt: fmt1 });
+    }
+
+    const keySet = new Set();
+    seriesDefs.forEach(s => s.pts.forEach(p => keySet.add(p[0])));
+    const timeline = Array.from(keySet).sort();
+    const keyToIdx = new Map();
+    timeline.forEach((k, i) => keyToIdx.set(k, i));
+    const x = i => timeline.length > 1 ? (i / (timeline.length - 1)) * (W - 4) + 2 : W / 2;
+
+    const prepared = seriesDefs.map(s => {
+      const vals = s.pts.map(p => p[1]);
+      const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+      const y = v => PAD + (1 - (v - lo) / span) * (H - 2 * PAD);
+      const byKey = new Map();
+      let line = '';
+      s.pts.forEach((p, i) => {
+        const idx = keyToIdx.get(p[0]);
+        byKey.set(p[0], { val: p[1], y: y(p[1]), idx });
+        line += (i ? 'L' : 'M') + x(idx).toFixed(1) + ' ' + y(p[1]).toFixed(1);
+      });
+      return { ...s, y, byKey, line, first: vals[0], last: vals[vals.length - 1],
+        firstIdx: keyToIdx.get(s.pts[0][0]), lastIdx: keyToIdx.get(s.pts[s.pts.length - 1][0]) };
+    });
+
+    const imS = prepared[0];
+    const area = imS.line + 'L' + x(imS.lastIdx).toFixed(1) + ' ' + H + 'L' + x(imS.firstIdx).toFixed(1) + ' ' + H + 'Z';
+    const fillTopOp = hasExtras ? '.18' : '.28';
+    const drawOrder = prepared.slice().reverse(); // RVI -> RGBI -> IMOEX
+
+    let svgBody =
+      '<defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="' + imColor + '" stop-opacity="' + fillTopOp + '"/>' +
+      '<stop offset="1" stop-color="' + imColor + '" stop-opacity="0"/>' +
+      '</linearGradient></defs>';
+    if (!hasExtras) {
+      svgBody += '<line x1="0" x2="' + W + '" y1="' + imS.y(imS.first).toFixed(1) + '" y2="' + imS.y(imS.first).toFixed(1) + '" stroke="var(--axis)" stroke-dasharray="2 4" stroke-width="1"/>';
+    }
+    svgBody += '<path d="' + area + '" fill="url(#spark-fill)"/>';
+    drawOrder.forEach(s => {
+      const cls = s.primary ? 'spark-series' : 'spark-series is-secondary';
+      svgBody += '<g class="' + cls + '" data-series="' + s.code + '">' +
+        '<path d="' + s.line + '" fill="none" stroke="' + s.color + '" stroke-width="' + s.width + '" stroke-opacity="' + s.opacity + '" stroke-linejoin="round" stroke-linecap="round"/>';
+      if (s.primary) {
+        const lx = x(s.lastIdx).toFixed(1), ly = s.y(s.last).toFixed(1);
+        svgBody += '<circle cx="' + lx + '" cy="' + ly + '" r="4.8" fill="' + s.color + '" opacity=".22"/>' +
+          '<circle cx="' + lx + '" cy="' + ly + '" r="2.4" fill="' + s.color + '"/>';
+      }
+      svgBody += '</g>';
+    });
+    svgBody += '<g id="spark-hover" style="display:none">' +
+      '<line id="spark-vline" y1="0" y2="' + H + '" stroke="var(--muted)" stroke-width="1" opacity=".5"/>' +
+      prepared.map(s => '<circle id="spark-hdot-' + s.code + '" r="2.8" fill="' + s.color + '" stroke="var(--surface)" stroke-width="1" style="display:none"/>').join('') +
+      '</g>';
+
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.innerHTML = svgBody;
+
+    const label = SPARK_LABELS[sparkYears];
+    document.getElementById('spark-last').textContent = fmtInt(imLast);
     const chgEl = document.getElementById('spark-chg');
-    chgEl.textContent = (up ? '+' : '−') + Math.abs(chg).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + '%';
-    chgEl.className = 'spark-chg ' + (up ? 'up' : 'down');
-    // Подпись не влезает — сначала короче имя, потом без «за год» (срок и так виден на нажатой кнопке)
+    chgEl.textContent = fmtPct(imChg, imUp);
+    chgEl.className = 'spark-chg ' + (imUp ? 'up' : 'down');
+
+    const rgbiS = prepared.find(s => s.code === 'RGBI');
+    const rviS = prepared.find(s => s.code === 'RVI');
+
+    // Подпись не влезает — сначала короче имя, потом убираем второстепенные подписи
     const head = box.querySelector('.spark-head');
     const nameEl = document.getElementById('spark-name'), periodEl = document.getElementById('spark-period');
     const wordEl = document.getElementById('spark-years-word');
-    nameEl.textContent = 'Индекс МосБиржи'; periodEl.textContent = label;
+    nameEl.textContent = 'Индекс МосБиржи';
+    periodEl.textContent = label;
     nameEl.hidden = periodEl.hidden = wordEl.hidden = false;
-    const tight = () => head.scrollWidth > head.clientWidth;
+    const tight = () => {
+      if (head.scrollWidth > head.clientWidth + 1) return true;
+      const kids = Array.from(head.children).filter(el => !el.hidden && el.getClientRects().length);
+      if (kids.length < 2) return false;
+      const firstBottom = kids[0].getBoundingClientRect().bottom;
+      return kids.some(el => el.getBoundingClientRect().top >= firstBottom - 1);
+    };
     if (tight()) nameEl.textContent = 'IMOEX';
     if (tight()) periodEl.hidden = true;
     if (tight()) wordEl.hidden = true;
     if (tight()) nameEl.hidden = true;
-    svg.setAttribute('aria-label', 'Индекс МосБиржи ' + fmt(last) + ', ' + chgEl.textContent + ' ' + label + ', ' + fdate(pts.at(-1)[0]));
+
+    const ariaParts = ['Индекс МосБиржи ' + fmtInt(imLast) + ', ' + chgEl.textContent];
+    if (rgbiS) ariaParts.push('RGBI ' + fmt1(rgbiS.last));
+    if (rviS) ariaParts.push('RVI ' + fmt1(rviS.last));
+    svg.setAttribute('aria-label', ariaParts.join('; ') + ' ' + label + ', ' + fdate(timeline[timeline.length - 1]));
+
+    const sampleSeries = (s, t, ti) => {
+      const exact = s.byKey.get(t);
+      if (exact) return { val: exact.val, y: exact.y };
+      const pts = s.pts;
+      if (t < pts[0][0] || t > pts[pts.length - 1][0]) return null;
+      let lo = 0, hi = pts.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (pts[mid][0] <= t) lo = mid; else hi = mid;
+      }
+      const p0 = pts[lo], p1 = pts[hi];
+      const idx0 = keyToIdx.get(p0[0]), idx1 = keyToIdx.get(p1[0]);
+      const frac = idx1 > idx0 ? (ti - idx0) / (idx1 - idx0) : 0;
+      const y0 = s.y(p0[1]), y1 = s.y(p1[1]);
+      return { val: p0[1], y: y0 + (y1 - y0) * frac };
+    };
+
     const tip = document.getElementById('spark-tip');
     svg.onmousemove = ev => {
       const r = svg.getBoundingClientRect();
-      const i = Math.max(0, Math.min(pts.length - 1, Math.round((ev.clientX - r.left - 2) / (W - 4) * (pts.length - 1))));
+      const ti = Math.max(0, Math.min(timeline.length - 1, Math.round((ev.clientX - r.left - 2) / (W - 4) * (timeline.length - 1))));
+      const t = timeline[ti];
+      const vx = x(ti);
       const g = document.getElementById('spark-hover');
       g.style.display = '';
       const vl = document.getElementById('spark-vline');
-      vl.setAttribute('x1', x(i)); vl.setAttribute('x2', x(i));
-      const d = document.getElementById('spark-hdot');
-      d.setAttribute('cx', x(i)); d.setAttribute('cy', y(pts[i][1]));
+      vl.setAttribute('x1', vx); vl.setAttribute('x2', vx);
+
+      tip.textContent = '';
+      const dateSpan = document.createElement('span');
+      dateSpan.textContent = fdate(t);
+      tip.appendChild(dateSpan);
+
+      const compact = W < 340;
+      prepared.forEach(s => {
+        const dotEl = document.getElementById('spark-hdot-' + s.code);
+        const sample = sampleSeries(s, t, ti);
+        if (!sample) {
+          if (dotEl) dotEl.style.display = 'none';
+          return;
+        }
+        if (dotEl) {
+          dotEl.style.display = '';
+          dotEl.setAttribute('cx', vx);
+          dotEl.setAttribute('cy', sample.y);
+        }
+        const sep = document.createTextNode(' · ');
+        tip.appendChild(sep);
+        const item = document.createElement('span');
+        item.className = 'spark-tip-item';
+        const dot = document.createElement('i');
+        dot.className = 'spark-tip-dot';
+        dot.style.background = s.color;
+        item.appendChild(dot);
+        item.appendChild(document.createTextNode((compact && hasExtras ? '' : s.code + ' ') + s.fmt(sample.val)));
+        tip.appendChild(item);
+      });
       tip.hidden = false;
-      tip.textContent = fdate(pts[i][0]) + ' · ' + fmt(pts[i][1]);
     };
-    svg.onmouseleave = () => { document.getElementById('spark-hover').style.display = 'none'; tip.hidden = true; };
+    svg.onmouseleave = () => {
+      const g = document.getElementById('spark-hover');
+      if (g) g.style.display = 'none';
+      tip.hidden = true;
+    };
   }
   {% include 'allocation.js' %}
 

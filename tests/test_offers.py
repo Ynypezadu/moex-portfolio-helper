@@ -451,3 +451,63 @@ def test_one_day_window_sells_on_exchange_and_says_last_day():
     assert card["action"] == offers.STAGE_SELL
     assert "последний день" in card["reason"]
     assert "поручение на выкуп" not in card["reason"]
+
+
+def _bondization(rows: list[list[str]]) -> dict:
+    return {
+        "offers": {"columns": ["offerdate", "offertype"], "data": rows},
+        "coupons": {"columns": ["coupondate", "startdate", "valueprc"], "data": []},
+    }
+
+
+def test_non_put_types_any_case_and_call_mix(monkeypatch):
+    payload: dict = {}
+    monkeypatch.setattr(offers, "_get_json", lambda *a, **kw: payload["data"])
+    spaced = (
+        "  Оферта (отменено) ",
+        "ОФЕРТА/ПОГАШЕНИЕ",
+        "Оферта/Погашение(отменено)",
+        " оферта/погашение (отменено) ",
+    )
+    assert {row.strip().lower() for row in spaced} == offers.NON_PUT_TYPES
+    for raw in spaced:
+        payload["data"] = _bondization([["2026-12-10", raw]])
+        assert offers.offer_info("RU000A104Y98", "2026-12-10")["kind"] == "non_put"
+    payload["data"] = _bondization([
+        ["2026-12-10", f" {name.upper()} "] for name in sorted(offers.CALL_TYPES | offers.NON_PUT_TYPES)
+    ])
+    assert offers.offer_info("RU000A104Y98", "2026-12-10")["kind"] == "non_put"
+
+
+def test_put_and_cancelled_on_the_same_date_has_no_kind(monkeypatch):
+    monkeypatch.setattr(offers, "_get_json", lambda *a, **kw: _bondization([
+        ["2026-12-10", "Оферта"],
+        ["2026-12-10", "Оферта (отменено)"],
+    ]))
+    assert offers.offer_info("RU000A104Y98", "2026-12-10")["kind"] is None
+
+
+def test_cancelled_and_redemption_skip_fallback_and_hide_prior(monkeypatch):
+    bond = _item(99, days=15)
+    event_key = f"{bond['isin']}:{bond['offer_date']}"
+    other_key = f"RU000OTHER:{bond['offer_date']}"
+    calls: list[str] = []
+    monkeypatch.setattr(offers, "_moex_put_date", lambda *a, **k: calls.append("put") or {})
+    monkeypatch.setattr(offers, "_find_offer_notice", lambda *a, **k: calls.append("notice") or {})
+    for offertype in ("Оферта (отменено)", "Оферта/Погашение"):
+        calls.clear()
+        prior_id = learning.save_idea(offers.advise(bond, {"new_rate": 24}, 15), "portfolio_alert")
+        db.set_state(offers.MOEX_STATE_KEY, {
+            event_key: {"seen": "2026-11-24", "info": {"kind": "put", "window_end": "2026-12-01"}},
+            other_key: {"seen": "2026-11-24", "info": {"kind": "put"}},
+        })
+        monkeypatch.setattr(offers, "_get_json", lambda *a, offertype=offertype, **kw: _bondization([
+            [bond["offer_date"], offertype],
+        ]))
+        assert prior_id in {card["id"] for card in db.get_visible_cards()}
+        assert offers.run_offer_advisor([bond]) == 0
+        assert calls == []
+        assert db.get_visible_cards() == []
+        stored = db.get_state(offers.MOEX_STATE_KEY)
+        assert event_key not in stored
+        assert other_key in stored

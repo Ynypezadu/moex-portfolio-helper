@@ -3609,6 +3609,66 @@ def test_index_curve_refreshes_only_when_stale(monkeypatch):
             index_curve._LOCK.release()
 
 
+def test_index_curve_extras_refresh_warm_and_render(monkeypatch):
+    import index_curve
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+    imoex_bars = [{"trade_date": f"2026-12-{d:02d}", "close": 2100.0 + d} for d in range(15, 25)]
+    rgbi_bars = [{"trade_date": f"2026-12-{d:02d}", "close": 107.0 + d * 0.1} for d in range(15, 25)]
+    rvi_bars = [{"trade_date": f"2026-12-{d:02d}", "close": 30.0 + d * 0.2} for d in range(15, 24)]
+    rvi_day = [{"begin": "2026-12-23 10:00", "close": 32.1}, {"begin": "2026-12-23 10:10", "close": 32.4}]
+
+    for idx in index_curve.SERIES:
+        db.set_state(index_curve.state_key(idx), {})
+
+    assert index_curve.refresh(now, fetch=lambda start: imoex_bars)
+    assert index_curve.refresh(now, fetch=lambda start: rgbi_bars, index="RGBI")
+    assert index_curve.refresh(now, fetch=lambda start: rvi_bars, fetch_day=lambda start: rvi_day, index="RVI")
+
+    assert db.get_state("index_curve:RGBI")["points"][-1] == ["2026-12-24", 109.4]
+    assert db.get_state("index_curve:RVI")["points"][-1] == ["2026-12-23", 34.6]
+    extras = index_curve.site_extra_curves()
+    assert set(extras) == {"RGBI", "RVI"}
+    assert len(extras["RGBI"]["points"]) == 10
+    assert extras["RVI"]["day_points"] == [["2026-12-23 10:00", 32.1], ["2026-12-23 10:10", 32.4]]
+
+    html = client.get("/", headers=auth_headers()).text
+    assert 'id="extra-curves-data"' in html
+    assert 'id="spark-rgbi"' not in html and 'id="spark-rvi"' not in html
+    assert '"RGBI"' in html and '"RVI"' in html
+
+    # Без IMOEX весь блок графика по-прежнему скрыт, даже если RGBI/RVI есть в кэше
+    db.set_state(index_curve.STATE_KEY, {})
+    html_empty = client.get("/", headers=auth_headers()).text
+    assert 'id="index-spark"' not in html_empty
+
+    # refresh_all изолирует ошибку одного индекса от остальных
+    calls: list[str] = []
+
+    def fake_refresh(now=None, *, index="IMOEX", **kw):
+        calls.append(index)
+        if index == "RGBI":
+            raise RuntimeError("boom")
+        return True
+
+    monkeypatch.setattr(index_curve, "refresh", fake_refresh)
+    assert index_curve.refresh_all(now) == {"IMOEX": True, "RGBI": False, "RVI": True}
+    assert calls == ["IMOEX", "RGBI", "RVI"]
+
+    # ensure_extras_warmed: молчит при AUTEMN_OFFLINE=1, иначе догружает только отсутствующие индексы
+    db.set_state("index_curve:RGBI", {"points": [["2026-12-23", 107.0], ["2026-12-24", 107.5]]})
+    db.set_state("index_curve:RVI", {})
+    warmed: list[str] = []
+    monkeypatch.setattr(index_curve, "refresh", lambda now=None, *, index="IMOEX", **kw: warmed.append(index) or True)
+    monkeypatch.setenv("AUTEMN_OFFLINE", "1")
+    assert index_curve.ensure_extras_warmed(now) is False
+    assert warmed == []
+    monkeypatch.delenv("AUTEMN_OFFLINE", raising=False)
+    assert index_curve.ensure_extras_warmed(now) is True
+    assert warmed == ["RVI"]
+
+
 def test_legacy_vacation_state_has_no_controls_jobs_or_delivery_effect(monkeypatch):
     import tg_notifier
 
