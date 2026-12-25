@@ -43,6 +43,13 @@ python -m uvicorn run:app --host 127.0.0.1 --port 8000
 
 Багрепорты и предложения — через Issues ([`CONTRIBUTING.md`](CONTRIBUTING.md)). С удовольствием помогу с интеграцией, обсужу проект, приму идеи и обменяюсь опытом (а также по вопросам коммерческих лицензий): **[Telegram @ynypezadu](https://t.me/ynypezadu)**.
 
+<details>
+<summary>Независимый разбор репозитория глазами ИИ</summary>
+
+![Независимый разбор MOEX Portfolio Helper](examples/screenshots/ai-review.jpg)
+
+</details>
+
 ---
 
 Если проект оказался полезен и появится желание его поддержать: `2200 2496 3399 4600`
