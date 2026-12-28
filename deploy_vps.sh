@@ -31,16 +31,21 @@ fi
 # 2. Базовые зависимости
 log "Обновляем пакеты и ставим python3-venv..."
 apt-get update -qq
-apt-get install -y -qq python3-venv python3-pip curl
+apt-get install -y -qq python3-venv python3-pip curl rsync cron ca-certificates
 
 # 3. Копируем проект в /opt (если запущено из исходников)
 if [[ "$PROJECT_DIR" != "$APP_DIR" ]]; then
     log "Копируем проект в $APP_DIR..."
     mkdir -p "$APP_DIR"
-    rsync -a --delete \
+    rsync -a \
         --exclude '.env' \
         --exclude 'agent.db*' \
-        --exclude '*.db' \
+        --exclude '*.db*' \
+        --exclude '*.sqlite*' \
+        --exclude 'backups' \
+        --exclude 'music' \
+        --exclude '__pycache__' \
+        --exclude '.pytest_cache' \
         --exclude '.venv' \
         --exclude '.git' \
         --exclude 'research' \
@@ -113,24 +118,12 @@ DROPIN
 # Создаём пользователя, если нужно
 if ! id -u "$USER_NAME" >/dev/null 2>&1; then
     log "Создаём пользователя $USER_NAME..."
-    useradd -r -s /usr/sbin/nologin -d "$APP_DIR" "$USER_NAME"
+    useradd -r -U -s /usr/sbin/nologin -d "$APP_DIR" "$USER_NAME"
 fi
 chown -R "$USER_NAME":"$USER_NAME" "$APP_DIR"
 
-# 7б. nginx (если установлен): каноничный reverse-proxy на loopback
-if command -v nginx >/dev/null 2>&1; then
-    log "Ставим пример nginx → 127.0.0.1:8000 (проверьте TLS и server_name)..."
-    mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
-    if [[ -f "$PROJECT_DIR/deploy/nginx-autemn.conf.example" ]]; then
-        cp "$PROJECT_DIR/deploy/nginx-autemn.conf.example" /etc/nginx/sites-available/autemn.conf
-    fi
-    if [[ ! -e /etc/nginx/sites-enabled/autemn.conf ]] && [[ -f /etc/nginx/sites-available/autemn.conf ]]; then
-        ln -s /etc/nginx/sites-available/autemn.conf /etc/nginx/sites-enabled/autemn.conf || true
-    fi
-    nginx -t && systemctl reload nginx || log "nginx -t не прошёл — настройте TLS вручную по deploy/nginx-autemn.conf.example"
-else
-    log "nginx не найден: uvicorn слушает только 127.0.0.1:8000. Поставьте nginx и конфиг из deploy/nginx-autemn.conf.example"
-fi
+# 7б. Шаблон требует домена и сертификата. Существующую конфигурацию не меняем.
+log "Настройте внешний HTTPS отдельно по примеру deploy/nginx-autemn.conf.example."
 
 # 8. Запускаем сервис
 log "Перезагружаем systemd и запускаем сервис..."
@@ -139,7 +132,27 @@ systemctl enable "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
 
 # Сторож: раз в час проверяет агента и пишет в Telegram только при поломке
-( crontab -u "$USER_NAME" -l 2>/dev/null | grep -v watchdog.py; echo "47 * * * * cd /opt/invest-agent && .venv/bin/python watchdog.py >/dev/null 2>&1" ) | crontab -u "$USER_NAME" -
+systemctl enable --now cron
+# BEGIN watchdog cron
+test -f "src/watchdog.py"
+job="47 * * * * cd /opt/invest-agent && .venv/bin/python src/watchdog.py >/dev/null 2>&1"
+old_job="47 * * * * cd /opt/invest-agent && .venv/bin/python watchdog.py >/dev/null 2>&1"
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+if ! previous=$(LC_ALL=C crontab -u "$USER_NAME" -l 2>"$err"); then
+    if ! grep -Fxq "no crontab for $USER_NAME" "$err"; then
+        cat "$err" >&2
+        exit 1
+    fi
+    previous=""
+fi
+{
+    if [[ -n "$previous" ]]; then
+        printf '%s\n' "$previous" | awk -v old="$old_job" -v new="$job" '$0 != old && $0 != new'
+    fi
+    printf '%s\n' "$job"
+} | crontab -u "$USER_NAME" -
+# END watchdog cron
 
 sleep 2
 if systemctl is-active --quiet "$SERVICE_NAME"; then

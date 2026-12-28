@@ -168,3 +168,67 @@ def test_vtb_probe_avoids_legacy_date_when_iis_has_no_report(monkeypatch):
     assert state == "warn" and "ИИС-3" in fact and "БС" not in fact
     account["report_date"] = "2020-01-01"
     assert "устарел" in system_graph._probe_vtb_reports()[1]
+
+
+def test_weekly_probe_checks_result_after_skip_and_hides_provider_detail(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 30, 11, tzinfo=timezone.utc)
+    monkeypatch.setattr(system_graph.agent_brain, "_llm_available", lambda: True)
+    reviews = [{"week": "2026-12-07", "created_at": "2026-12-07T08:01:00+00:00"}]
+    monkeypatch.setattr(db, "get_weekly_reviews", lambda limit: reviews)
+    db.set_state("task_runs", {"weekly_review": {"status": "skip"}})
+    monkeypatch.setattr(db, "get_task_failures", lambda days: [
+        {"task": "weekly_review", "at": "2026-12-28T08:01:00+00:00", "text": "truncated: private detail"},
+    ])
+    level, detail = system_graph._probe_weekly_review(now)
+    assert level == "warn" and "07.12.2026" in detail and "оборвался" in detail and "private" not in detail
+    reviews[0].update(week="2026-12-28", created_at="2026-12-29T08:01:00+00:00")
+    level, detail = system_graph._probe_weekly_review(now)
+    assert level == "active" and "29.12.2026" in detail
+    monkeypatch.setattr(system_graph.agent_brain, "_llm_available", lambda: False)
+    assert system_graph._probe_weekly_review(now)[0] == "optional_off"
+
+
+def test_first_universe_has_no_history_and_no_previous_results(monkeypatch):
+    from datetime import date
+    bp = system_graph.bond_picker
+    monkeypatch.setenv("BOND_PICKER_ENABLED", "1")
+    monkeypatch.setattr(bp, "today_msk", lambda: date(2026, 12, 28))
+    assert bp.waiting_for_universe()
+    assert "04:15" in system_graph._probe_bond_picker()[1]
+    db.set_state("task_runs", {"bond_picker_nightly": {"status": "error"}})
+    assert not bp.waiting_for_universe()
+    assert system_graph._probe_bond_picker()[0] == "warn"
+    db.set_state("task_runs", {})
+    for state in ({}, {"date": None, "invalid": True}, {"date": "2026-12-15"}, {"date": "2027-01-01"}):
+        db.set_state(bp.STATE_UNIVERSE, state)
+        assert not bp.waiting_for_universe() and system_graph._probe_bond_picker()[0] == "warn"
+    db.set_state(bp.STATE_UNIVERSE, {"date": "2026-12-28", "ratings_coverage": 1})
+    assert system_graph._probe_bond_picker()[0] == "active"
+    monkeypatch.setenv("BOND_PICKER_ENABLED", "0")
+    monkeypatch.setenv("BOND_SWAP_ENABLED", "0")
+    assert not bp.waiting_for_universe()
+    assert system_graph._probe_bond_picker()[0] == "disabled"
+
+
+def test_invalid_nightly_build_does_not_count_as_success(monkeypatch):
+    monkeypatch.setattr(app.bond_picker, "nightly", lambda: {"invalid": True})
+    monkeypatch.setattr(app, "_send_unsent_to_telegram", lambda: True)
+    with pytest.raises(RuntimeError, match="проверку полноты"):
+        app._bond_picker_nightly_job()
+
+
+def test_bad_ratings_coverage_blocks_nightly_success(monkeypatch):
+    monkeypatch.setattr(app.bond_picker, "nightly", lambda: {"ratings_coverage": 0.1})
+    monkeypatch.setattr(app, "_send_unsent_to_telegram", lambda: True)
+    with pytest.raises(RuntimeError, match="проверку полноты"):
+        app._bond_picker_nightly_job()
+
+
+def test_picker_error_surfaces_even_when_market_closed(monkeypatch):
+    monkeypatch.setattr(app.bond_swap, "run", lambda **kw: {"status": "not_trading_now"})
+    monkeypatch.setattr(app.bond_picker, "run", lambda **kw: {"status": "board_incomplete"})
+    assert app._bond_swap_after_upload() == "board_incomplete"
+    monkeypatch.setattr(app.bond_picker, "run", lambda **kw: 1 / 0)
+    assert app._bond_swap_after_upload() == "picker_error:ZeroDivisionError"

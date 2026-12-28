@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from typing import Any, Callable
 
@@ -163,9 +163,23 @@ def _probe_signal_guard() -> tuple[str, str]:
 def _probe_bond_picker() -> tuple[str, str]:
     if not bond_picker.enabled():
         return "disabled", "Отключён (BOND_PICKER_ENABLED=0)"
-    if db.has_iis3():
-        return "active", "БС (≥5 000 ₽) + ИИС-3 (от 1 лота и ориентир на купоны)"
-    return "active", "Включён (порог 5 000 ₽)"
+    if bond_picker.waiting_for_universe():
+        return "active", "Первая подготовка списка в 04:15 ЕКБ"
+    state = db.get_state(bond_picker.STATE_UNIVERSE)
+    run = (db.get_state("task_runs") or {}).get("bond_picker_nightly") or {}
+    day = bond_picker._d(state.get("date")) if isinstance(state, dict) else None
+    stamp = _fmt_date(day.isoformat() if day else run.get("last_ok_at")) or "ещё не было"
+    last = f"Последний готовый список · {stamp}"
+    if not day or state.get("invalid"):
+        return "warn", f"{last} · нет подтверждённого списка"
+    if not 0 <= (bond_picker.today_msk() - day).days <= bond_picker.UNIVERSE_MAX_AGE_DAYS:
+        return "warn", f"{last} · проверьте дату обновления"
+    if state.get("ratings_coverage", 0) < bond_picker.RATINGS_COVERAGE_MIN:
+        return "warn", f"{last} · недостаточно рейтингов"
+    if run.get("status") in {"error", "missed", "partial"}:
+        return "warn", f"{last} · ночное обновление не завершено"
+    scope = "БС и ИИС-3" if db.has_iis3() else "БС от 5 000 ₽"
+    return "active", f"{scope} · список от {stamp}"
 
 
 def _probe_bond_swap() -> tuple[str, str]:
@@ -188,13 +202,39 @@ def _probe_tax_december() -> tuple[str, str]:
     return "active", "Готов к отчёту ВТБ по налогу (только БС)"
 
 
-def _probe_weekly_review() -> tuple[str, str]:
-    view = weekly_review.site_view()
-    reviews = (view or {}).get("reviews") or []
-    if reviews:
-        wk = reviews[0].get("week") or _fmt_date(reviews[0].get("created_at"))
-        return "active", f"Последний обзор: {wk}"
-    return "active", "Ожидается первый обзор"
+def _probe_weekly_review(now: datetime | None = None) -> tuple[str, str]:
+    local = (now or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=3)))
+    monday = local.date() - timedelta(days=local.weekday())
+    reviews = db.get_weekly_reviews(limit=1)
+    last = reviews[0] if reviews else {}
+    week = last.get("week")
+    label = f"Последний выпуск · {_fmt_date(last['created_at'])}" if last else "Ещё нет выпусков"
+    if not agent_brain._llm_available():
+        return "optional_off", f"{label} · нет ключа DeepSeek"
+    if week == monday.isoformat():
+        return "active", label
+    # Среда–пятница — только досылка. Такие пропуски не отменяют причину провала понедельника.
+    started = local.weekday() > 0 or (local.hour, local.minute) >= (11, 0)
+    due = monday if started else monday - timedelta(days=7)
+    if week == due.isoformat():
+        return "active", label
+    run = (db.get_state("task_runs") or {}).get("weekly_review") or {}
+    detail = run.get("detail") or ""
+    if not detail:
+        detail = next((r["text"] for r in db.get_task_failures(14)
+                       if r["task"] == "weekly_review" and r["at"][:10] >= due.isoformat()), "")
+    reasons = (
+        ("truncated", "ответ модели оборвался"), ("лимит", "лимит расходов"),
+        ("broken", "неверный ответ модели"), ("структур", "неверный ответ модели"),
+        ("источник", "не удалось проверить источники"), ("нет новостей", "нет новостей"),
+        ("unavailable", "модель недоступна"), ("пропущен", "запуск пропущен"),
+    )
+    if detail:
+        cause = next((reason for word, reason in reasons if word in detail.lower()), "ошибка подготовки")
+        return "warn", f"{label} · {cause}"
+    if not week and not started:
+        return "active", "Первый выпуск в понедельник в 13:00 ЕКБ"
+    return "warn", f"{label} · выпуск за {_fmt_date(due.isoformat())} не сохранён"
 
 
 def _probe_div_thesis() -> tuple[str, str]:

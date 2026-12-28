@@ -555,7 +555,7 @@ def _issuer_limit(
     emitters: dict[str, str],
     groups: dict[str, str],
 ) -> str | None:
-    """Лимит 5% на эмитента (группу) — акции и облигации вместе, без ОФЗ, фондов денежного рынка и золота."""
+    """Лимит 5% от всего счёта на эмитента (группу) — акции и облигации вместе, без ОФЗ, фондов денежного рынка и золота."""
     by_name_key: dict[str, set[str]] = {}  # имя эмитента → ключи по EMITTER_ID (чтобы акция попала к облигациям)
     keyed: list[tuple[str | None, str, str, float, bool]] = []
     for p, v in zip(portfolio, values):
@@ -591,7 +591,7 @@ def _issuer_limit(
                      for share, name, mostly in over[:2])
     if len(over) > 2:
         text += f" и ещё {len(over) - 2}"
-    text += f" при пределе {ISSUER_LIMIT_PCT:.0f}%"
+    text += f" при пределе {ISSUER_LIMIT_PCT:.0f}% от всего счёта"
     if len(over) == 1 and over[0][2]:
         text += " (в основном акции)"
     return text

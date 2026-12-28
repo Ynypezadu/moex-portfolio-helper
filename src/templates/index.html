@@ -1632,7 +1632,7 @@
     </div>
     {% set top_issuer = (risk.rows | selectattr('title', 'equalto', 'Крупнейший эмитент') | list | first) if (risk and risk.rows) else none %}
     {% if top_issuer %}
-      <div class="muted" id="top-issuer-line" style="font-size:12px; margin-top:8px;">Крупнейший эмитент: {{ top_issuer.value }} — {{ top_issuer.note }}</div>
+      <div class="muted" id="top-issuer-line" style="font-size:12px; margin-top:8px;">Крупнейший эмитент: {{ top_issuer.value }}{% if top_issuer.basis %} {{ top_issuer.basis }}{% endif %} — {{ top_issuer.note }}</div>
     {% endif %}
   </section>
 

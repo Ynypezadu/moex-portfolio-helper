@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from datetime import date
+import os
+import ssl
 
+import certifi
 import httpx
 import pytest
 
@@ -440,3 +443,301 @@ def test_current_month_wrapper(monkeypatch, bondization):
     bondization["coupons"] = block(["coupondate", "value_rub"], ["2026-11-20", 10.0], ["2026-12-20", 10.0])
     out = mc.calculate_current_month_cashflows([_bond_item()])
     assert out["month"] == "2026-11" and out["total_coupons_rub"] == 100.0
+
+
+# ---------- изолированный TLS для iss.moex.com и диагностика CERTIFICATE_VERIFY_FAILED ----------
+
+def _read_der_certs(path: _Path) -> list[bytes]:
+    scratch = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    scratch.load_verify_locations(cafile=str(path))
+    return scratch.get_ca_certs(binary_form=True)
+
+
+def test_moex_ssl_context_loads_project_ca_standard_cas_and_checks_hostname(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    ctx, status = mc._build_moex_ssl_context()
+    loaded = set(ctx.get_ca_certs(binary_form=True))
+    ru_ders = set(_read_der_certs(mc.RUSSIAN_TRUSTED_CA_PATH))
+    std_ders = set(_read_der_certs(_Path(certifi.where())))
+
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+    assert "загружен" in status
+    assert ru_ders and ru_ders.issubset(loaded)
+    assert std_ders and std_ders.issubset(loaded)
+    assert "SSL_CERT_FILE" not in os.environ
+
+
+def test_moex_ssl_context_preserves_ssl_cert_file_and_deduplicates(tmp_path, monkeypatch):
+    ru_ders = _read_der_certs(mc.RUSSIAN_TRUSTED_CA_PATH)
+    assert len(ru_ders) >= 2
+    env_ca = tmp_path / "env_ca.pem"
+    proj_ca = tmp_path / "proj_ca.pem"
+    env_ca.write_text(ssl.DER_cert_to_PEM_cert(ru_ders[0]), encoding="utf-8")
+    proj_ca.write_text(ssl.DER_cert_to_PEM_cert(ru_ders[1]), encoding="utf-8")
+    std_ders = set(_read_der_certs(_Path(certifi.where())))
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(env_ca))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    # Даже без проектного файла SSL_CERT_FILE и стандартные CA сохраняются
+    ctx_env, status_env = mc._build_moex_ssl_context(ca_path=tmp_path / "missing.pem")
+    loaded_env = set(ctx_env.get_ca_certs(binary_form=True))
+    assert "не найден" in status_env
+    assert ru_ders[0] in loaded_env
+    assert ru_ders[1] not in loaded_env
+    assert std_ders.issubset(loaded_env)
+    assert ctx_env.verify_mode == ssl.CERT_REQUIRED and ctx_env.check_hostname is True
+
+    # Вместе работают и SSL_CERT_FILE, и проектный CA, и стандартные CA; переменная не меняется
+    ctx_both, status_both = mc._build_moex_ssl_context(ca_path=proj_ca)
+    loaded_both = set(ctx_both.get_ca_certs(binary_form=True))
+    assert "загружен" in status_both
+    assert ru_ders[0] in loaded_both and ru_ders[1] in loaded_both
+    assert std_ders.issubset(loaded_both)
+    assert os.environ["SSL_CERT_FILE"] == str(env_ca)
+
+    # Повторная загрузка тех же сертификатов (как при SSL_CERT_FILE с тем же PEM) не падает
+    monkeypatch.setenv("SSL_CERT_FILE", str(mc.RUSSIAN_TRUSTED_CA_PATH))
+    ctx_dup, status_dup = mc._build_moex_ssl_context()
+    assert "загружен" in status_dup
+    assert set(ru_ders).issubset(set(ctx_dup.get_ca_certs(binary_form=True)))
+
+
+def test_moex_ssl_context_handles_missing_and_invalid_pem_without_crash(tmp_path, monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    std_ders = set(_read_der_certs(_Path(certifi.where())))
+    ru_ders = _read_der_certs(mc.RUSSIAN_TRUSTED_CA_PATH)
+
+    # 1. Отсутствующий файл
+    ctx_missing, status_missing = mc._build_moex_ssl_context(ca_path=tmp_path / "absent.pem")
+    assert "не найден" in status_missing
+    assert ctx_missing.verify_mode == ssl.CERT_REQUIRED and ctx_missing.check_hostname is True
+    assert std_ders.issubset(set(ctx_missing.get_ca_certs(binary_form=True)))
+
+    # 2. Битый PEM
+    bad_pem = tmp_path / "broken.pem"
+    bad_pem.write_text("not a pem certificate", encoding="utf-8")
+    ctx_bad, status_bad = mc._build_moex_ssl_context(ca_path=bad_pem)
+    assert "неверный PEM" in status_bad
+    assert ctx_bad.verify_mode == ssl.CERT_REQUIRED and ctx_bad.check_hostname is True
+    assert std_ders.issubset(set(ctx_bad.get_ca_certs(binary_form=True)))
+
+    # 3. Пустой файл
+    empty_pem = tmp_path / "empty.pem"
+    empty_pem.write_text("", encoding="utf-8")
+    ctx_empty, status_empty = mc._build_moex_ssl_context(ca_path=empty_pem)
+    assert "неверный PEM" in status_empty
+    assert ctx_empty.verify_mode == ssl.CERT_REQUIRED and ctx_empty.check_hostname is True
+
+    # 4. Частично повреждённый PEM не должен частично добавлять первый сертификат
+    partial_pem = tmp_path / "partial.pem"
+    partial_pem.write_text(
+        ssl.DER_cert_to_PEM_cert(ru_ders[0]) + "\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        encoding="utf-8",
+    )
+    ctx_partial, status_partial = mc._build_moex_ssl_context(ca_path=partial_pem)
+    assert "неверный PEM" in status_partial
+    assert set(ctx_partial.get_ca_certs(binary_form=True)) == set(ctx_missing.get_ca_certs(binary_form=True))
+    assert ctx_partial.verify_mode == ssl.CERT_REQUIRED and ctx_partial.check_hostname is True
+
+    # 5. Каталог вместо файла, битый SSL_CERT_FILE и сборка клиента без падения
+    ctx_dir, status_dir = mc._build_moex_ssl_context(ca_path=tmp_path)
+    assert "не файл" in status_dir
+    assert ctx_dir.verify_mode == ssl.CERT_REQUIRED and ctx_dir.check_hostname is True
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(bad_pem))
+    ctx_bad_env, status_bad_env = mc._build_moex_ssl_context(ca_path=tmp_path / "absent.pem")
+    assert "не найден" in status_bad_env
+    assert ctx_bad_env.verify_mode == ssl.CERT_REQUIRED and ctx_bad_env.check_hostname is True
+    assert std_ders.issubset(set(ctx_bad_env.get_ca_certs(binary_form=True)))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+
+    client = mc._build_http_client(ca_path=bad_pem)
+    try:
+        t_moex = client._transport_for_url(httpx.URL("https://iss.moex.com/iss/securities.json"))
+        assert t_moex._pool._ssl_context.verify_mode == ssl.CERT_REQUIRED
+        assert t_moex._pool._ssl_context.check_hostname is True
+    finally:
+        client.close()
+
+
+def test_http_client_ssl_scope_isolated_to_iss_moex_only(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    ru_ders = set(_read_der_certs(mc.RUSSIAN_TRUSTED_CA_PATH))
+
+    client = mc._build_http_client()
+    try:
+        moex_t = client._transport_for_url(httpx.URL("https://iss.moex.com/iss/securities.json"))
+        assert moex_t is client._transport_for_url(httpx.URL("https://iss.moex.com:443/iss/securities.json"))
+        assert moex_t is client._transport_for_url(httpx.URL("https://ISS.MOEX.COM/iss/securities.json"))
+        assert moex_t is not client._transport
+
+        for other_url in (
+            "https://www.cbr.ru/DailyInfoWebServ/DailyInfo.asmx",
+            "https://www.cbr.ru/scripts/XML_dynamic.asp",
+            "https://www.cbr.ru/scripts/XML_daily.asp",
+            "https://moex.com/iss/securities.json",
+            "https://www.moex.com/export/news.aspx",
+            "https://sub.iss.moex.com/iss/securities.json",
+            "https://iss.moex.com.evil.test/iss/securities.json",
+            "http://iss.moex.com/iss/securities.json",
+            "https://example.com/other",
+        ):
+            assert client._transport_for_url(httpx.URL(other_url)) is client._transport, other_url
+
+        moex_ctx = moex_t._pool._ssl_context
+        default_ctx = client._transport._pool._ssl_context
+        assert isinstance(moex_ctx, ssl.SSLContext) and isinstance(default_ctx, ssl.SSLContext)
+        assert moex_ctx is not default_ctx
+        assert moex_ctx.verify_mode == ssl.CERT_REQUIRED and moex_ctx.check_hostname is True
+        assert default_ctx.verify_mode == ssl.CERT_REQUIRED and default_ctx.check_hostname is True
+        assert ru_ders.issubset(set(moex_ctx.get_ca_certs(binary_form=True)))
+        assert ru_ders.isdisjoint(set(default_ctx.get_ca_certs(binary_form=True)))
+    finally:
+        client.close()
+
+    # Модульный _HTTP_CLIENT сохраняет тот же тип и изоляцию хостов
+    assert isinstance(mc._HTTP_CLIENT, httpx.Client)
+    assert mc._HTTP_CLIENT._transport_for_url(httpx.URL("https://iss.moex.com/iss/securities.json")) is not mc._HTTP_CLIENT._transport
+    assert mc._HTTP_CLIENT._transport_for_url(httpx.URL("https://www.cbr.ru/DailyInfoWebServ/DailyInfo.asmx")) is mc._HTTP_CLIENT._transport
+
+
+def test_http_client_redirect_to_other_host_does_not_use_moex_transport(monkeypatch):
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    client = mc._build_http_client()
+    try:
+        moex_t = client._transport_for_url(httpx.URL("https://iss.moex.com/iss/start"))
+        default_t = client._transport
+        seen: list[tuple[str, str]] = []
+
+        def fake_moex(request: httpx.Request) -> httpx.Response:
+            seen.append(("moex", str(request.url)))
+            if request.url.path == "/iss/start":
+                return httpx.Response(
+                    302,
+                    headers={"Location": "https://other.example/final"},
+                    request=request,
+                )
+            if request.url.path == "/iss/same-host":
+                return httpx.Response(
+                    302,
+                    headers={"Location": "https://iss.moex.com/iss/final"},
+                    request=request,
+                )
+            return httpx.Response(200, json={"hop": "moex"}, request=request)
+
+        def fake_default(request: httpx.Request) -> httpx.Response:
+            seen.append(("default", str(request.url)))
+            return httpx.Response(200, json={"hop": "default"}, request=request)
+
+        monkeypatch.setattr(moex_t, "handle_request", fake_moex)
+        monkeypatch.setattr(default_t, "handle_request", fake_default)
+
+        r1 = client.get("https://iss.moex.com/iss/start")
+        assert r1.json() == {"hop": "default"}
+        assert seen == [
+            ("moex", "https://iss.moex.com/iss/start"),
+            ("default", "https://other.example/final"),
+        ]
+
+        seen.clear()
+        r2 = client.get("https://iss.moex.com/iss/same-host")
+        assert r2.json() == {"hop": "moex"}
+        assert seen == [
+            ("moex", "https://iss.moex.com/iss/same-host"),
+            ("moex", "https://iss.moex.com/iss/final"),
+        ]
+    finally:
+        client.close()
+
+
+def test_is_cert_verify_error_recognizes_chain_and_ignores_transient():
+    ssl_err = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate")
+    direct_wrap = httpx.ConnectError("TLS handshake failed")
+    direct_wrap.__cause__ = ssl_err
+
+    nested_mid = RuntimeError("pool connect error")
+    nested_mid.__cause__ = ssl_err
+    nested_wrap = httpx.ConnectError("connect failed")
+    nested_wrap.__cause__ = nested_mid
+
+    text_only = httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate")
+    generic_ssl_verify = ssl.SSLError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+
+    assert mc._is_cert_verify_error(ssl_err) is True
+    assert mc._is_cert_verify_error(direct_wrap) is True
+    assert mc._is_cert_verify_error(nested_wrap) is True
+    assert mc._is_cert_verify_error(text_only) is True
+    assert mc._is_cert_verify_error(generic_ssl_verify) is True
+
+    assert mc._is_cert_verify_error(httpx.ConnectError("Connection refused")) is False
+    assert mc._is_cert_verify_error(httpx.ConnectTimeout("timed out")) is False
+    assert mc._is_cert_verify_error(httpx.ReadTimeout("read timed out")) is False
+    assert mc._is_cert_verify_error(ssl.SSLError("EOF occurred in violation of protocol")) is False
+
+
+def test_get_json_cert_verify_failed_fails_fast_without_retries(monkeypatch):
+    calls: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(mc.time, "sleep", lambda s: sleeps.append(s))
+
+    def boom(*a, **k):
+        calls.append(1)
+        cause = ssl.SSLCertVerificationError(
+            1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate"
+        )
+        raise httpx.ConnectError(str(cause)) from cause
+
+    monkeypatch.setattr(mc._HTTP_CLIENT, "get", boom)
+    with pytest.raises(mc.MoexError) as exc_info:
+        mc._get_json("https://iss.moex.com/iss/securities.json", retries=3)
+
+    assert len(calls) == 1
+    assert sleeps == []
+    msg = str(exc_info.value)
+    assert "CERTIFICATE_VERIFY_FAILED" in msg
+    assert "TLS" in msg
+    assert "data/russian_trusted_ca.pem" in msg
+    assert "SSL_CERT_FILE" in msg
+    guard_state = db.get_state(data_guard.STATE_KEY) or {}
+    assert "TLS" in (guard_state.get("iss") or {}).get("why", "")
+
+    # Для стороннего хоста диагностика явно разделяет область действия сертификата
+    calls.clear()
+    sleeps.clear()
+    with pytest.raises(mc.MoexError) as other_exc:
+        mc._get_json("https://other.example/data.json", retries=3)
+    assert len(calls) == 1
+    assert sleeps == []
+    assert "применяется только к iss.moex.com" in str(other_exc.value)
+
+
+def test_cbr_cert_verify_failed_fails_fast_without_retries(monkeypatch):
+    calls: list[int] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(mc.time, "sleep", lambda s: sleeps.append(s))
+
+    def boom(*a, **k):
+        calls.append(1)
+        cause = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        raise httpx.ConnectError(str(cause)) from cause
+
+    monkeypatch.setattr(mc._HTTP_CLIENT, "post", boom)
+    assert mc.get_key_rate() is None
+    assert len(calls) == 1
+    assert sleeps == []
+    guard_state = db.get_state(data_guard.STATE_KEY) or {}
+    assert "TLS" in (guard_state.get("cbr") or {}).get("why", "")
+
+    calls.clear()
+    sleeps.clear()
+    monkeypatch.setattr(mc.httpx, "get", boom)
+    monkeypatch.setattr(mc, "_get_json", lambda *a, **k: {"cbrf": block(["CBRF_USD_LAST"])})
+    assert mc._cbr_rate("USD") is None
+    assert len(calls) == 1
+    assert sleeps == []

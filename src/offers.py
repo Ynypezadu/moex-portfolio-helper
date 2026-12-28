@@ -22,6 +22,7 @@ UNKNOWN_WINDOW_BUFFER_DAYS = 10
 SEARCH_DAILY_LIMIT = 3
 SEARCH_STATE_KEY = "offers:search"
 MOEX_STATE_KEY = "offers:moex"
+DISPUTED_KEY = "offers:disputed"
 MOEX_TERMS_MAX_AGE = 3
 PUT_MIN_ADVANTAGE_PP = 0.2  # небольшой запас на различие издержек и скорость расчётов
 SEARCH_RETRY_DAYS = 3
@@ -43,6 +44,7 @@ STAGE_WAIT = "⏳ Оферта: ждём новый купон"
 STAGE_KEEP = "✅ Оферта: оставить"
 STAGE_SELL = "🔴 Оферта: продать на бирже"
 STAGE_PUT = "🔴 Оферта: предъявить к выкупу"
+STAGE_DISPUTED = "⚠️ Оферта: противоречивые данные биржи"
 STAGE_CONFLICT = "⚠️ Оферта: расхождение дат"
 LEGACY_CHOOSE = "🟡 Оферта: решай сам"
 
@@ -85,6 +87,7 @@ def offer_info(isin: str, offer_date: str) -> dict[str, Any]:
                 if start and event <= start < date.fromisoformat(first["coupondate"]) else None)
     return {
         "kind": "put" if is_put else "call" if is_call else "non_put" if is_non_put else None,
+        "conflict": bool(offer_types & PUT_TYPES and offer_types & (CALL_TYPES | NON_PUT_TYPES)),
         "authoritative_absence": not matching and any(row.get("isin") == isin and _day(row.get("offerdate"))
                                                        for row in offers),
         "faceunit": offer.get("faceunit"),
@@ -773,6 +776,8 @@ def _run_offer_advisor(portfolio: list[dict[str, Any]] | None) -> int:
         return created
     curve = None
     saved_moex = db.get_state(MOEX_STATE_KEY, {}) or {}
+    saved_disputes = db.get_state(DISPUTED_KEY, {}) or {}
+    disputes = {key: day for key, day in saved_disputes.items() if (_day(day) or date.min) >= today}
     moex_cache = {key: entry for key, entry in saved_moex.items()
                   if (_day(key.rsplit(":", 1)[-1]) or date.min) >= today}
     for item in sorted(agreed_soon, key=lambda bond: (bond["offer_date"], bond["isin"])):
@@ -792,6 +797,29 @@ def _run_offer_advisor(portfolio: list[dict[str, Any]] | None) -> int:
             except Exception as exc:  # noqa: BLE001
                 print(f"[offers] Мосбиржа {isin}: {type(exc).__name__}")
                 info = None
+            # После противоречия безусловный put из резервной таблицы не снимает запрет.
+            # Даже при временной недоступности ISS ждём прямого уточнения этой же даты.
+            if info and info.get("conflict"):
+                disputes[event_key] = event.isoformat()
+            elif info and info.get("kind"):
+                disputes.pop(event_key, None)
+            if event_key in disputes:
+                moex_cache.pop(event_key, None)
+                for old in prior:
+                    if old["action"] != STAGE_DISPUTED:
+                        db.hide_idea(old["id"])
+                if not any(old["action"] == STAGE_DISPUTED for old in prior):
+                    warning = {
+                        "ticker_or_isin": isin, "isin": isin, "secid": item.get("secid"),
+                        "sec_type": "bond", "name": item.get("name"), "signal_type": "bond_offer",
+                        "action": STAGE_DISPUTED, "horizon": event_horizon, "target": "сверить условия",
+                        "reason": f"На {_fmt(event, year=True)} биржа указала и выкуп по требованию "
+                                  "держателя, и отмену или другой тип события. Прежняя рекомендация "
+                                  "снята. Уточните условия у брокера.",
+                    }
+                    if learning.save_idea(warning, "portfolio_alert"):
+                        created += 1
+                continue
             if info and info.get("kind") in ("call", "non_put"):
                 moex_cache.pop(event_key, None)
                 for old in prior:
@@ -862,6 +890,8 @@ def _run_offer_advisor(portfolio: list[dict[str, Any]] | None) -> int:
             for old in previous:
                 db.hide_idea(old["id"])
             created += 1
+    if disputes != saved_disputes:
+        db.set_state(DISPUTED_KEY, disputes)
     if moex_cache != saved_moex:
         db.set_state(MOEX_STATE_KEY, moex_cache)
     return created

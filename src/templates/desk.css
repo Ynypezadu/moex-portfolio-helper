@@ -146,6 +146,7 @@
 #risk-list {padding:5px var(--pad);font-size:14px}
 #risk-list summary {display:flex;align-items:center;gap:9px;min-height:39px;font-weight:530;list-style:none}
 #risk-list details+details {border-top:1px solid var(--hairline)}
+#risk-list small {display:block;color:var(--muted);font-size:12px;font-weight:400}
 #risk-list b {margin-left:auto;font-weight:600}
 #risk-list :is(b,.glyph:first-child) {color:var(--warn-ink)}
 #risk-list .risk-bad :is(b,.glyph:first-child) {color:var(--crit-ink)}
@@ -630,3 +631,5 @@ summary::-webkit-details-marker {display:none}
   .scheme-title-wrap {gap:6px}
   .scheme-title-wrap .section-title {margin-right:80px}
 }
+
+#first-universe {padding:12px var(--pad);font-size:14px;line-height:1.45;color:var(--ink-2)}

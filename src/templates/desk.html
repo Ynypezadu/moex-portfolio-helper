@@ -54,6 +54,9 @@
 <main id="dashboard" tabindex="-1">
   <div id="messages"></div>
   <div id="system-line"></div>
+  {% if has_report and first_universe_pending %}
+  <p id="first-universe" class="pane" role="status">Отчёт сохранён. Первый список облигаций собирается в 04:15 по Екатеринбургу. После обновления можно пересчитать подбор.</p>
+  {% endif %}
   {% if not has_report %}
   <section id="welcome" class="pane">
     {{ glyph('brief') }}
@@ -79,7 +82,7 @@
       <section id="risk-list" class="pane" aria-label="Риски портфеля">
         {% for flag in flags | sort(attribute="level") %}
         <details class="risk-{{ flag.level }}">
-          <summary>{{ glyph('alert') }}<span>{{ flag.title }}</span><b>{{ flag.value }}</b>{{ glyph('down') }}</summary>
+          <summary>{{ glyph('alert') }}<span>{{ flag.title }}{% if flag.basis %} <small>{{ flag.basis }}</small>{% endif %}</span><b>{{ flag.value }}</b>{{ glyph('down') }}</summary>
           <p>{{ flag.note }}</p>
         </details>
         {% endfor %}

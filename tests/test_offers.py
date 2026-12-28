@@ -511,3 +511,42 @@ def test_cancelled_and_redemption_skip_fallback_and_hide_prior(monkeypatch):
         stored = db.get_state(offers.MOEX_STATE_KEY)
         assert event_key not in stored
         assert other_key in stored
+
+
+@pytest.mark.parametrize("opposite", ["Оферта (отменено)", "CALL", "Досрочное погашение"])
+def test_disputed_offer_retracts_advice_and_blocks_fallback_until_resolved(monkeypatch, opposite):
+    bond = _item(99, days=5)
+    isin, day = bond["isin"], bond["offer_date"]
+    event_key = f"{isin}:{day}"
+    previous = offers.advise(bond, {"kind": "put"}, None)
+    assert previous["action"] == offers.STAGE_SELL
+    prior_id = learning.save_idea(previous, "portfolio_alert")
+    db.set_state(offers.MOEX_STATE_KEY, {event_key: {"seen": "2026-11-24", "info": {"kind": "put"}}})
+    rows = [[day, "Оферта"], [day, opposite]]
+    monkeypatch.setattr(offers, "_get_json", lambda *a, **k: _bondization(rows))
+    fallback = []
+    monkeypatch.setattr(offers, "_moex_put_date", lambda *a: fallback.append("put") or {"kind": "put"})
+    monkeypatch.setattr(offers, "_find_offer_notice", lambda *a: fallback.append("notice") or {})
+    original = offers.offer_info
+    info = offers.offer_info(isin, day)
+    assert info["kind"] is None and info["conflict"]
+    assert offers.run_offer_advisor([bond]) == 1
+    assert event_key not in db.get_state(offers.MOEX_STATE_KEY)
+    warning, = db.get_visible_cards()
+    assert warning["id"] != prior_id and warning["action"] == offers.STAGE_DISPUTED
+    assert "Прежняя рекомендация снята" in warning["reason"]
+    assert not tg_notifier.tg_allowed(warning)
+    assert not any(tg_notifier.tg_allowed(c) for c in db.get_unsent_telegram_ideas())
+    assert offers.run_offer_advisor([bond]) == 0
+    rows.clear()
+    assert offers.run_offer_advisor([bond]) == 0 and not fallback
+    assert [c["id"] for c in db.get_visible_cards()] == [warning["id"]]
+    # Подтверждена только другая дата. Запрет на старый совет остаётся и при следующем сбое.
+    monkeypatch.setattr(offers, "offer_info", lambda *a: {"authoritative_absence": True, "kind": None})
+    assert offers.run_offer_advisor([bond]) == 0 and not fallback
+    monkeypatch.setattr(offers, "offer_info", lambda *a: None)
+    assert offers.run_offer_advisor([bond]) == 0 and not fallback
+    monkeypatch.setattr(offers, "offer_info", original)
+    rows.append([day, "Оферта (отменено)"])
+    assert offers.run_offer_advisor([bond]) == 0 and not fallback
+    assert not db.get_visible_cards() and not db.get_state(offers.DISPUTED_KEY)

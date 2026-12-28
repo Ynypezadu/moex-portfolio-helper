@@ -3,25 +3,152 @@ from __future__ import annotations
 
 import math
 import re
+import ssl
 import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import certifi
 import httpx
 
 BASE_URL = "https://iss.moex.com/iss"
+MOEX_ISS_HOST = "iss.moex.com"
+MOEX_ISS_ORIGIN = f"https://{MOEX_ISS_HOST}"
+RUSSIAN_TRUSTED_CA_PATH = Path(__file__).resolve().parent / "data" / "russian_trusted_ca.pem"
 TIMEZONE = ZoneInfo("Asia/Yekaterinburg")
 
-# Переиспользуемый HTTP-клиент: не открываем новое TLS на каждый из 120 запросов
-_HTTP_CLIENT = httpx.Client(timeout=20.0, follow_redirects=True)
+_MOEX_CA_STATUS = "не инициализирован"
+
+
+def _load_ca_file(ctx: ssl.SSLContext, path: Path) -> int:
+    """Проверяет PEM-файл в пустом контексте и добавляет сертификаты в ctx без ошибки дублей."""
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    scratch = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    scratch.load_verify_locations(cafile=str(path))
+    ders = scratch.get_ca_certs(binary_form=True)
+    if not ders:
+        raise ssl.SSLError(f"В файле нет сертификатов CA: {path}")
+    pem = "\n".join(ssl.DER_cert_to_PEM_cert(der) for der in ders)
+    ctx.load_verify_locations(cadata=pem)
+    return len(ders)
+
+
+def _build_moex_ssl_context(ca_path: Path | None = None) -> tuple[ssl.SSLContext, str]:
+    """SSL-контекст строго для iss.moex.com: стандартные CA, SSL_CERT_FILE и data/russian_trusted_ca.pem."""
+    # OpenSSL сам учитывает SSL_CERT_FILE и SSL_CERT_DIR. Остальные хосты оставляем HTTPX.
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(cafile=certifi.where())
+
+    target_ca = RUSSIAN_TRUSTED_CA_PATH if ca_path is None else Path(ca_path)
+    if not target_ca.exists():
+        status = f"файл не найден ({target_ca.name})"
+        print(f"[moex_client] дополнительный CA для {MOEX_ISS_HOST} не найден: {target_ca}")
+        return ctx, status
+    if not target_ca.is_file():
+        status = f"не файл ({target_ca.name})"
+        print(f"[moex_client] дополнительный CA для {MOEX_ISS_HOST} не является файлом: {target_ca}")
+        return ctx, status
+    try:
+        count = _load_ca_file(ctx, target_ca)
+        return ctx, f"загружен ({count} серт.)"
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        status = f"неверный PEM ({type(exc).__name__})"
+        print(f"[moex_client] не удалось загрузить дополнительный CA {target_ca}: {exc}")
+        return ctx, status
+
+
+def _build_http_client(ca_path: Path | None = None) -> httpx.Client:
+    """Переиспользуемый HTTP-клиент с доверием к российскому CA строго для https://iss.moex.com."""
+    global _MOEX_CA_STATUS
+    moex_ssl_ctx, ca_status = _build_moex_ssl_context(ca_path=ca_path)
+    if ca_path is None:
+        _MOEX_CA_STATUS = ca_status
+    return httpx.Client(
+        timeout=20.0,
+        follow_redirects=True,
+        mounts={
+            MOEX_ISS_ORIGIN: httpx.HTTPTransport(verify=moex_ssl_ctx),
+        },
+    )
+
+
+# Переиспользуемый HTTP-клиент: не открываем новое TLS на каждый из 120 запросов.
+# Доверие к data/russian_trusted_ca.pem изолировано только на https://iss.moex.com.
+_HTTP_CLIENT = _build_http_client()
 
 
 class MoexError(httpx.HTTPError):
     pass
+
+
+def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Обходит цепочку исключений (__cause__, __context__, аргументы-исключения) без зацикливания."""
+    stack: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        yield cur
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+        for arg in getattr(cur, "args", ()):
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+
+
+def _is_cert_verify_error(exc: BaseException) -> bool:
+    """True, если сбой вызван отказом проверки TLS-сертификата (CERTIFICATE_VERIFY_FAILED)."""
+    for cur in _iter_exception_chain(exc):
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return True
+        if isinstance(cur, ssl.SSLError):
+            reason = str(getattr(cur, "reason", "") or "").upper()
+            if "CERTIFICATE_VERIFY_FAILED" in reason:
+                return True
+        text = str(cur).upper()
+        if "CERTIFICATE_VERIFY_FAILED" in text or "CERTIFICATE VERIFY FAILED" in text:
+            return True
+    return False
+
+
+def _cert_verify_detail(exc: BaseException) -> str:
+    """Короткая причина сбоя проверки сертификата из цепочки исключений."""
+    for cur in _iter_exception_chain(exc):
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return getattr(cur, "verify_message", None) or str(cur)
+    for cur in _iter_exception_chain(exc):
+        if isinstance(cur, ssl.SSLError):
+            return str(cur)
+    return str(exc) or type(exc).__name__
+
+
+def _tls_error_message(url: str, exc: BaseException) -> str:
+    """Понятная диагностика ошибки проверки TLS-сертификата без повторов."""
+    detail = _cert_verify_detail(exc)
+    host = (urlsplit(url).hostname or "").lower()
+    if host == MOEX_ISS_HOST:
+        return (
+            f"Ошибка проверки TLS-сертификата (CERTIFICATE_VERIFY_FAILED) для {url}: {detail}. "
+            f"Для {MOEX_ISS_HOST} используется data/russian_trusted_ca.pem ({_MOEX_CA_STATUS}), "
+            "стандартные CA и SSL_CERT_FILE."
+        )
+    return (
+        f"Ошибка проверки TLS-сертификата (CERTIFICATE_VERIFY_FAILED) для {url}: {detail}. "
+        f"Для хоста {host or url} используются только стандартные CA и SSL_CERT_FILE "
+        f"(data/russian_trusted_ca.pem применяется только к {MOEX_ISS_HOST})."
+    )
 
 
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -64,9 +191,15 @@ def _get_json(url: str, params: dict[str, Any] | None = None, timeout: float = 6
                 raise MoexError(f"MOEX вернул не JSON: {url}") from exc
             _guard("iss", "ok")
             return payload
-        except httpx.TransportError as exc:  # обрыв соединения / таймаут
+        except (httpx.TransportError, ssl.SSLError) as exc:  # обрыв соединения / таймаут / TLS
+            if _is_cert_verify_error(exc):
+                _guard("iss", "fail", "ошибка проверки TLS-сертификата")
+                raise MoexError(_tls_error_message(url, exc)) from exc
+            if not isinstance(exc, httpx.TransportError):
+                raise
             last_exc = exc
-            time.sleep(1.0 + attempt)  # пауза перед повтором
+            if attempt < retries - 1:
+                time.sleep(1.0 + attempt)  # пауза перед повтором
     _guard("iss", "fail", f"нет ответа после {retries} попыток")
     raise MoexError(f"MOEX не ответил после {retries} попыток: {url}") from last_exc
 
@@ -401,6 +534,10 @@ def _cbr_rate(currency: str) -> float | None:
                 return rate
             break   # ЦБ ответил, но этой валюты нет — это не сбой источника
         except Exception as exc:  # noqa: BLE001
+            if _is_cert_verify_error(exc):
+                _guard("cbr", "fail", "ошибка проверки TLS-сертификата")
+                print(f"[moex_client] {_tls_error_message('https://www.cbr.ru/scripts/XML_daily.asp', exc)}")
+                break
             if attempt == CBR_ATTEMPTS - 1:
                 _guard("cbr", "fail", type(exc).__name__)
             else:
@@ -1104,6 +1241,7 @@ def get_key_rate() -> float | None:
         "</KeyRateXML></soap12:Body></soap12:Envelope>"
     )
     r = None
+    cert_err: Exception | None = None
     for attempt in range(CBR_ATTEMPTS):
         try:
             r = _HTTP_CLIENT.post(
@@ -1114,12 +1252,18 @@ def get_key_rate() -> float | None:
             )
             r.raise_for_status()
             break
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ssl.SSLError) as exc:
             r = None
+            if _is_cert_verify_error(exc):
+                cert_err = exc
+                print(f"[moex_client] {_tls_error_message('https://www.cbr.ru/DailyInfoWebServ/DailyInfo.asmx', exc)}")
+                break
+            if not isinstance(exc, httpx.HTTPError):
+                raise
             if attempt < CBR_ATTEMPTS - 1:
                 time.sleep(CBR_RETRY_PAUSE)
     if r is None:
-        _guard("cbr", "fail", "ставка: нет ответа")
+        _guard("cbr", "fail", "ставка: ошибка проверки TLS-сертификата" if cert_err else "ставка: нет ответа")
         return None
     # Ответ отсортирован от свежих дат к старым: берём первую ставку
     marker = r.text.find("<Rate>")

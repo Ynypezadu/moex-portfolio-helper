@@ -419,7 +419,7 @@ def test_run_full_flow_saves_review_quiet_ideas_and_backlog(tmp_path, monkeypatc
         ],
     }
 
-    def fake_llm(system, user, model, temperature=0.0, max_tokens=None):
+    def fake_llm(system, user, model, temperature=0.0, max_tokens=None, **kwargs):
         captured_prompt["user"] = user
         captured_prompt["model"] = model
         return {"status": "ok", "data": llm_payload, "model": "deepseek-v4-pro"}
@@ -1008,3 +1008,83 @@ def test_split_review_stops_at_budget_and_rejects_missing_dates(monkeypatch):
     assert not db.has_weekly_review(MONDAY.isoformat())
     assert wr.run(TUESDAY)["status"] == "broken"
     assert not db.has_weekly_review(MONDAY.isoformat())
+
+
+def test_large_week_shortlists_once_preserves_risk_sources_and_budget(monkeypatch):
+    _seed_portfolio()
+    lines = [f"n{i} | 2026-12-01 | Пресса | Событие {i}" for i in range(466)]
+    lines.append("d901 | 2026-12-01 | АЗИПИ | Важное неисполнение обязательства")
+    monkeypatch.setattr(wr, "_load_news", lambda *args: (lines, "test"))
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    tokens, used = [], []
+
+    def reply(system, prompt, model, **kwargs):
+        tokens.append(kwargs["max_tokens"])
+        if system == wr.SELECT_SYSTEM:
+            # 149 строк с 61 уникальным источником. Дубли отсекаются до написания пояснений.
+            return dict(status="ok", data=dict(ids=[f"n{i % 61}" for i in range(149)]))
+        batch = prompt.split("\nNEWS:\n")[1].split("\nEND NEWS")[0].splitlines()
+        assert 1 <= len(batch) <= wr.BATCH_ROWS
+        ids = [row.split()[0] for row in batch]
+        used.extend(ids)
+        facts = [dict(category="суд", importance="заметно", issuer="Сбербанк", ticker="SBER",
+                      summary=f"Событие {i}", ids=[i]) for i in ids]
+        return dict(status="ok", data=dict(facts=facts + facts, dates=[]))
+
+    monkeypatch.setattr(agent_brain, "_call_llm_json_ex", reply)
+    result = wr.run(MONDAY)
+    assert result["facts"] == 62
+    assert used == ["d901"] + [f"n{i}" for i in range(61)]
+    assert sum(tokens) <= 24_000 and len(tokens) == 4
+    assert db.get_state(wr.PART_KEY) is None
+
+
+@pytest.mark.parametrize("selection", [
+    {"status": "truncated", "data": {"ids": ["n1"]}},
+    {"status": "ok", "data": {"ids": ["n1", "unknown"]}},
+    {"status": "ok", "data": {"ids": "n1"}},
+    {"status": "ok", "data": {"ids": []}},
+])
+def test_bad_shortlist_never_published(monkeypatch, selection):
+    lines = [f"n{i} | Новость" for i in range(80)]
+    monkeypatch.setattr(wr, "_load_news", lambda *a: (lines, "test"))
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    monkeypatch.setattr(agent_brain, "_call_llm_json_ex", lambda *a, **k: selection)
+    assert wr.run(MONDAY)["status"] in ("truncated", "broken")
+    assert not db.has_weekly_review(MONDAY.isoformat()) and not db.get_state(wr.PART_KEY)
+
+
+def test_large_review_retries_only_missing_summary(monkeypatch):
+    lines = [f"n{i} | Новость" for i in range(80)]
+    monkeypatch.setattr(wr, "_load_news", lambda *a: (lines, "test"))
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    calls = []
+
+    def reply(system, prompt, model, **kwargs):
+        calls.append(system)
+        if system == wr.SELECT_SYSTEM:
+            return dict(status="ok", data=dict(ids=["n1"]))
+        if len(calls) == 2:
+            return dict(status="truncated", data=dict(facts=[], dates=[]))
+        return dict(status="ok", data=dict(facts=[], dates=[]))
+
+    monkeypatch.setattr(agent_brain, "_call_llm_json_ex", reply)
+    assert wr.run(MONDAY)["status"] == "truncated"
+    assert not db.has_weekly_review(MONDAY.isoformat())
+    assert wr.run(TUESDAY)["status"] == "ok"
+    assert calls == [wr.SELECT_SYSTEM, wr.SYSTEM, wr.SYSTEM]
+
+
+def test_clipped_json_cannot_be_recovered_from_embedded_object():
+    from types import SimpleNamespace
+    msg = SimpleNamespace(content='{"partial":[{"facts":[],"dates":[]},')
+    resp = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=msg)])
+    assert agent_brain._parse_json_ex(resp, "test", strict_json=True)["status"] == "broken"
+
+
+def test_shortlist_bound_preserves_risks_and_ignores_source_name():
+    lines = [f"n{i} | 2026-12-01 | Пресса | Рынок {i}" for i in range(150)]
+    lines += ["d911 | 2026-12-01 | АЗИПИ | Невыплата купона", "d912 | дата | Дефолт | Новая ставка"]
+    picked = wr._selected_lines([f"n{i}" for i in range(150)], lines, [])
+    assert len(picked) == wr.MAX_SELECTED and picked[0] == lines[-2] and lines[-1] not in picked
+    assert len(wr._summary_batches(picked)) == 4

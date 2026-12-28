@@ -167,7 +167,8 @@ def _loads_json(content: str) -> Any:
 
 
 def _call_llm_json_ex(system: str, user: str, model: str, temperature: float = 0.2,
-                      max_tokens: int | None = None, *, provider: str = providers.DEEPSEEK) -> dict[str, Any]:
+                      max_tokens: int | None = None, *, provider: str = providers.DEEPSEEK,
+                      strict_json: bool = False) -> dict[str, Any]:
     """Как _call_llm_json, но с лимитом ответа и с причиной неудачи — чтобы отличить «модель ответила пусто»
     от «ответ обрезан или сломан» (тезис недели: первое — «идей нет», второе — повтор на следующий день).
     Возвращает {'status': 'ok' | 'truncated' | 'broken' | 'failed' | 'unavailable', 'data', 'model'}."""
@@ -194,12 +195,12 @@ def _call_llm_json_ex(system: str, user: str, model: str, temperature: float = 0
         print(f"[agent_brain] LLM call failed: {providers.error_label(exc)}")
         llm_usage.note_failure()
         return {"status": "failed", "data": None, "model": model}
-    result = _parse_json_ex(resp, model)
+    result = _parse_json_ex(resp, model, strict_json=strict_json)
     _save_sample(task, model, system, user, resp, result["status"], temperature)
     return result
 
 
-def _parse_json_ex(resp: Any, model: str) -> dict[str, Any]:
+def _parse_json_ex(resp: Any, model: str, *, strict_json: bool = False) -> dict[str, Any]:
     served = getattr(resp, "model", None) or model
     if not getattr(resp, "choices", None):  # пустой список вариантов — ответ сломан, не IndexError
         return {"status": "broken", "data": None, "model": served}
@@ -208,7 +209,7 @@ def _parse_json_ex(resp: Any, model: str) -> dict[str, Any]:
     if getattr(choice, "finish_reason", None) == "length":
         return {"status": "truncated", "data": None, "model": served}
     try:
-        return {"status": "ok", "data": _loads_json(content), "model": served}
+        return {"status": "ok", "data": json.loads(content) if strict_json else _loads_json(content), "model": served}
     except (TypeError, ValueError):
         return {"status": "broken", "data": None, "model": served}
 

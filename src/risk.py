@@ -9,7 +9,7 @@ from moex_client import _clean_float
 from ratings import is_low
 from scout import _is_risky
 
-# Пороги: (внимание, много), в процентах портфеля
+# Пороги: (внимание, много), в процентах от стоимости бумаг
 ISSUER_LEVELS = (10.0, 20.0)
 RISKY_LEVELS = (15.0, 30.0)
 RATE_LEVELS = (3.0, 6.0)
@@ -132,7 +132,8 @@ def overview(
         rows.append({
             "title": "Крупнейший эмитент",
             "value": f"{top_pct:.1f}%",
-            "note": f"{top_name.title()} · {_rub(top_value)} ₽ в портфеле",
+            "basis": "от стоимости бумаг",
+            "note": f"{top_name.title()} · {_rub(top_value)} ₽",
             "level": _level(top_pct, ISSUER_LEVELS),
         })
     risky_lvl = _level(risky_pct, RISKY_LEVELS)

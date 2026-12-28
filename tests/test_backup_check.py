@@ -72,7 +72,7 @@ def test_latest_copy_is_used(env):
 
 def test_incomplete_copy_alerts(env):
     tmp, bdir, store, logged, sent, send = env
-    make_db(bdir / "agent-1.db", portfolio=50)
+    make_db(bdir / stamp(), portfolio=50)
     make_db(tmp / "live.db", portfolio=100)
     res = bc.run(bdir, tmp / "live.db", send)
     assert not res["ok"] and "portfolio" in res["problems"][0]
@@ -81,14 +81,14 @@ def test_incomplete_copy_alerts(env):
 
 def test_small_table_slack(env):
     tmp, bdir, *_ = env
-    make_db(bdir / "agent-1.db", portfolio=4)
+    make_db(bdir / stamp(), portfolio=4)
     make_db(tmp / "live.db", portfolio=5)
-    assert bc.verify(bdir / "agent-1.db", tmp / "live.db")["ok"]
+    assert bc.verify(bdir / stamp(), tmp / "live.db")["ok"]
 
 
 def test_missing_table_alerts(env):
     tmp, bdir, store, logged, sent, send = env
-    c = sqlite3.connect(bdir / "agent-1.db")
+    c = sqlite3.connect(bdir / stamp())
     c.execute("CREATE TABLE portfolio (id INTEGER)")
     c.commit()
     c.close()
@@ -98,7 +98,7 @@ def test_missing_table_alerts(env):
 
 def test_corrupt_copy_alerts(env):
     tmp, bdir, store, logged, sent, send = env
-    (bdir / "agent-1.db").write_bytes(b"not a database at all" * 500)
+    (bdir / stamp()).write_bytes(b"not a database at all" * 500)
     res = bc.run(bdir, tmp / "none.db", send)
     assert not res["ok"] and len(sent) == 1
 

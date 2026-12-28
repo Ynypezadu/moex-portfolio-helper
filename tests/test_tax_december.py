@@ -247,7 +247,15 @@ def test_build_action_plan_rules():
     assert [i["secid"] for i in plan_big["items"]] == ["VEB1", "GAZP", "SU26238"]
 
 
-def test_build_action_plan_strict_equity_and_div_rally():
+@pytest.mark.parametrize("day, fee", [(date(2026, 12, 31), 0.0), (date(2027, 1, 1), 12.0)])
+def test_build_action_plan_strict_equity_and_div_rally(monkeypatch, day, fee):
+    class FeeClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(day.year, day.month, day.day, 12, tzinfo=tz)
+
+    monkeypatch.setattr(td.fees, "datetime", FeeClock)
+    monkeypatch.setattr(td.fees, "FUND_SIDE_FEE_PCT", None)
     rep = {"taxable_base_rub": 100_000.0, "tax_accrued_rub": 13_000.0, "tax_paid_rub": 0.0, "rate_15_base_rub": 0.0}
     losers = [
         {"name": "EQMX фонд", "secid": "EQMX", "sec_type": "stock", "quantity": 100, "pct": -15.0,
@@ -266,7 +274,7 @@ def test_build_action_plan_strict_equity_and_div_rally():
     by_secid_bear = {i["secid"]: i for i in bear_plan["items"]}
     assert by_secid_bear["EQMX"]["action"] == "sell_only"
     assert by_secid_bear["EQMX"]["note"] == "медвежий режим (P2), без откупа"
-    assert by_secid_bear["EQMX"]["fee_rub"] == pytest.approx(0.0)  # фонд без комиссии до 31.12.2026
+    assert by_secid_bear["EQMX"]["fee_rub"] == pytest.approx(fee)
     assert by_secid_bear["X5"]["action"] == "sell_only"
     assert by_secid_bear["X5"]["note"] == "до гэпа 10.12"
     assert by_secid_bear["SBER"]["action"] == "sell_only"
@@ -280,7 +288,7 @@ def test_build_action_plan_strict_equity_and_div_rally():
     by_secid_bull = {i["secid"]: i for i in bull_plan["items"]}
     assert by_secid_bull["EQMX"]["action"] == "wash"
     assert by_secid_bull["EQMX"]["note"] == ""
-    assert by_secid_bull["EQMX"]["fee_rub"] == pytest.approx(0.0)
+    assert by_secid_bull["EQMX"]["fee_rub"] == pytest.approx(2 * fee)
     assert by_secid_bull["X5"]["action"] == "sell_only"
     assert by_secid_bull["X5"]["note"] == "до гэпа 10.12"
     assert by_secid_bull["SBER"]["action"] == "sell_only"

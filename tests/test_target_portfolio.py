@@ -64,7 +64,7 @@ def test_issuer_over_limit_stock_and_bond_together():
     items.append(pos("Сбербанк ао", 40_000.0, "stock"))
     items.append(pos("Сбер Sb51R", 20_000.0))
     out = run(items, ratings=ratings_for(items))
-    assert out == ["Сбербанк 5,7% при пределе 5% (в основном акции)"]
+    assert out == ["Сбербанк 5,7% при пределе 5% от всего счёта (в основном акции)"]
 
 
 def test_ofz_and_money_fund_never_issuer_violation():
@@ -75,7 +75,7 @@ def test_ofz_and_money_fund_never_issuer_violation():
              pos("АкцияА ао", 150_000.0 / 2, "stock"), pos("АкцияБ ао", 150_000.0 / 2, "stock")]
     # акции по 7,5% — нарушение эмитента; ОФЗ, фонд и золото — нет
     out = run(items)
-    assert out == ["АкцияБ 7,5% (в основном акции), АкцияА 7,5% (в основном акции) при пределе 5%"]
+    assert out == ["АкцияБ 7,5% (в основном акции), АкцияА 7,5% (в основном акции) при пределе 5% от всего счёта"]
 
 
 def test_group_by_emitter_id_and_manual_group():
@@ -180,7 +180,7 @@ def test_boundaries_compare_shown_rounded_number():
     items += [pos(f"Акция{chr(1040 + i)} ао", 40_000.0, "stock") for i in range(5)]
     assert run(items) == []
     items[1]["value_rub"] = 50_600.0  # 5,06% → 5,1%
-    assert run(items) == ["КомпанияА 5,1% при пределе 5%"]
+    assert run(items) == ["КомпанияА 5,1% при пределе 5% от всего счёта"]
 
 
 def test_stock_not_glued_to_ambiguous_issuer_name():
@@ -195,7 +195,7 @@ def test_stock_not_glued_to_ambiguous_issuer_name():
 def test_stock_glued_to_single_issuer_with_same_name():
     items = healthy() + [pos("Сбербанк ао", 40_000.0, "stock"), pos("Сбер Sb51R", 20_000.0, isin="RU0SB")]
     out = run(items, emitters={"RU0SB": "77"})
-    assert out == ["Сбербанк 5,7% при пределе 5% (в основном акции)"]
+    assert out == ["Сбербанк 5,7% при пределе 5% от всего счёта (в основном акции)"]
 
 
 @pytest.mark.parametrize("kw", [{"age": 20}, {"age": None}, {"cash": -5_000.0}, {"shorts": None}])
@@ -215,9 +215,9 @@ def test_ofz_without_rating_is_not_counted():
 
 def test_issuer_mostly_stocks_suffix_and_mixed_no_suffix():
     items = healthy() + [pos("Сбербанк ао", 40_000.0, "stock"), pos("Сбер Sb51R", 20_000.0, isin="RU0SB")]
-    assert run(items, emitters={"RU0SB": "77"}) == ["Сбербанк 5,7% при пределе 5% (в основном акции)"]
+    assert run(items, emitters={"RU0SB": "77"}) == ["Сбербанк 5,7% при пределе 5% от всего счёта (в основном акции)"]
     items = healthy() + [pos("Сбербанк ао", 20_000.0, "stock"), pos("Сбер Sb51R", 40_000.0, isin="RU0SB")]
-    assert run(items, emitters={"RU0SB": "77"}) == ["Сбер 5,7% при пределе 5%"]
+    assert run(items, emitters={"RU0SB": "77"}) == ["Сбер 5,7% при пределе 5% от всего счёта"]
 
 
 def test_portfolio_table_rating_mark():
@@ -2090,3 +2090,60 @@ def test_bear_zero_active_omits_10_20_phrase():
     assert [t for t in run(_with_active(80_000)) if t.startswith("активная")] == [
         "активная часть 8,0% при цели 10–20% — режим рынка медвежий: акции и EQMX не докупаем, новые деньги направляем в облигации"
     ]
+
+
+def test_issuer_share_base_demo_numbers_and_other_limits_unchanged():
+    import risk
+
+    # Демо: бумага эмитента 69 720 ₽ из 609 817,3 ₽ бумаг + 80 000 ₽ наличных = 689 817,3 ₽ всего счёта.
+    # risk.overview делит на стоимость бумаг -> 11.4%; target_portfolio делит на весь счёт -> 10,1%.
+    items = [
+        pos("Эмитент 1Р1", 69_720.0, isin="RU000DEMO01"),
+        pos("КорпАльфа 1Р1", 20_000.0, isin="RU000DEMO02"),
+        pos("КорпБета 1Р1", 20_000.0, isin="RU000DEMO03"),
+        pos("ОФЗ 26238", 500_097.3, isin="SU26238RMFS4"),
+    ]
+    assert sum(val(p) for p in items) == pytest.approx(609_817.3)
+
+    r_out = risk.overview(items, val)
+    assert r_out is not None
+    top = next(row for row in r_out["rows"] if row["title"] == "Крупнейший эмитент")
+    assert top["value"] == "11.4%"
+    assert top["level"] == "warn"
+    assert top["basis"] == "от стоимости бумаг"
+
+    emitters = {"RU000DEMO01": "101", "RU000DEMO02": "102", "RU000DEMO03": "103"}
+    sectors = {"101": "Финансы", "102": "Финансы", "103": "Финансы"}
+    ratings = {
+        "RU000DEMO01": {"rating": "AA", "updated_at": FRESH},
+        "RU000DEMO02": {"rating": "AA", "updated_at": FRESH},
+        "RU000DEMO03": {"rating": "AA", "updated_at": FRESH},
+        "SU26238RMFS4": {"rating": "AAA", "updated_at": FRESH},
+    }
+    card = tp.card_data(
+        items, val, cash_rub=80_000.0, short_value_rub=0.0,
+        ratings=ratings, emitters=emitters, sectors=sectors,
+        now=NOW, report_age_days=1,
+    )
+    assert card is not None
+    assert "Эмитент 10,1% при пределе 5% от всего счёта" in card["limits"]
+    # Отрасль по-прежнему считается от облигационной части (109 720 / 609 817.3 = 18,0%) с прежней подписью
+    assert "отрасль Финансы: 18,0% облигаций при пределе 15%" in card["limits"]
+
+    v = tp.violations(
+        items, val, cash_rub=80_000.0, short_value_rub=0.0,
+        ratings=ratings, emitters=emitters, sectors=sectors,
+        now=NOW, report_age_days=1,
+    )
+    assert "Эмитент 10,1% при пределе 5% от всего счёта" in v
+    assert "отрасль Финансы: 18,0% облигаций при пределе 15%" in v
+
+    # Более двух эмитентов сверх предела: база «от всего счёта» пишется один раз компактно
+    many = [
+        pos("ОФЗ 26238", 760_000.0),
+        pos("Альфа 1Р1", 90_000.0),
+        pos("Бета 1Р1", 80_000.0),
+        pos("Гамма 1Р1", 70_000.0),
+    ]
+    many_v = run(many, ratings=ratings_for(many))
+    assert any(line == "Альфа 9,0%, Бета 8,0% и ещё 1 при пределе 5% от всего счёта" for line in many_v)

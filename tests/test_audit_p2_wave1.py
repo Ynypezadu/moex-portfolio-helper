@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -270,7 +270,25 @@ def test_d05_trade_failure_returns_failed_status_and_retry_recovers(client, monk
     assert r_ret.status_code == 200 and r_ret.json()["trade_status"] == "declined"
 
 
-def test_d06_signal_sale_marks_estimated_fifo_and_reconciles_from_report(client, monkeypatch):
+@pytest.fixture
+def decision_clock(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime.fromisoformat(f"{DAY}T11:00:00+00:00")
+            return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+    monkeypatch.setattr(app, "datetime", Clock)
+
+
+def test_d06_alert_expires_just_after_fourteen_days():
+    created = datetime(2026, 12, 14, 10, tzinfo=timezone.utc)
+    idea = {"source_type": "portfolio_alert", "created_at": created.isoformat()}
+    boundary = created + timedelta(days=14)
+    assert app._idea_stale_reason(idea, now_utc=boundary) is None
+    assert app._idea_stale_reason(idea, now_utc=boundary + timedelta(seconds=1))
+
+
+def test_d06_signal_sale_marks_estimated_fifo_and_reconciles_from_report(client, monkeypatch, decision_clock):
     # db.open_trade и record_decision берут время из db._now, поле opened_at в словаре не читается.
     monkeypatch.setattr(db, "_now", lambda: "2026-12-01T10:00:00+00:00")
     # Две открытые сделки по одному ISIN на разных датах (5 + 5 = 10 шт.)
@@ -476,7 +494,7 @@ def test_r06_internal_health_access_ok_and_render_failure(client, monkeypatch):
 
 
 @pytest.mark.parametrize('bad_date, bad_qty', [('2026-12-11', 10), (DAY, 1), ('2026-12-18', 10)])
-def test_d06_no_exit_price_from_wrong_day_or_incomplete_fill(client, monkeypatch, bad_date, bad_qty):
+def test_d06_no_exit_price_from_wrong_day_or_incomplete_fill(client, monkeypatch, bad_date, bad_qty, decision_clock):
     monkeypatch.setattr(db, '_now', lambda: '2026-12-01T10:00:00+00:00')
     tid = db.open_trade(dict(BOND, account_id='A', basis='manual', direction=1,
                              amount_rub=10000, entry_price=100))

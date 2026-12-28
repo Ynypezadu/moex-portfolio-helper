@@ -1529,7 +1529,7 @@ def test_llm_market_short_pays_borrow_and_morning_entry_is_same_day():
     assert learning._entry_day("2026-11-02T05:30:00+00:00") == "2026-11-02"  # 08:30 МСК
 
 
-def _freeze_db_today(monkeypatch, day: str) -> None:
+def _freeze_db_today(monkeypatch, day: str, *modules) -> None:
     """«Сегодня» для db.valid_trade_date только внутри теста. Порог (<= завтра МСК) тот же, 2099-12-31 режется."""
     from datetime import datetime, timezone
 
@@ -1540,7 +1540,8 @@ def _freeze_db_today(monkeypatch, day: str) -> None:
         def now(cls, tz=None):
             return fixed.replace(tzinfo=None) if tz is None else fixed.astimezone(tz)
 
-    monkeypatch.setattr(db, "datetime", _Clock)
+    for module in (db, *modules):
+        monkeypatch.setattr(module, "datetime", _Clock)
 
 
 def test_outlook_forecast_evaluated_after_trading_days(monkeypatch):
@@ -5685,6 +5686,7 @@ def test_tax_post_wash_header_summary_and_zero_credit_label(tmp_path, monkeypatc
     import calendar_utils as cu
     import tax_december as td
 
+    _freeze_db_today(monkeypatch, "2026-12-13", app_module, cu, td)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "tax-ui.db")
     db.init_db()
     cur_year = cu.today_msk().year
@@ -5742,6 +5744,8 @@ def test_december_piggybank_hides_broker_showcase_and_frameless_target_ui(tmp_pa
     import app as app_module
     import bond_picker as bp
 
+    import calendar_utils as cu
+    _freeze_db_today(monkeypatch, "2026-12-13", app_module, cu, app_module.tax_december, bp)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "dec-piggy-ui.db")
     db.init_db()
     monkeypatch.setattr(bp, "today_msk", lambda now=None: _date(2026, 12, 13))
