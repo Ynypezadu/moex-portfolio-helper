@@ -4176,11 +4176,19 @@ def set_bond_pick_status(pick_id: int, status: str, qty: float | None = None, pr
     return changed
 
 
+def _write_pick_detail(conn: sqlite3.Connection, pick_id: int, key: str, value: Any) -> None:
+    if isinstance(value, dict):
+        conn.execute("UPDATE bond_picks SET details = json_set(COALESCE(details, '{}'), ?, json(?)) WHERE id = ?",
+                     (f"$.{key}", json.dumps(value, ensure_ascii=False, allow_nan=False), pick_id))
+    else:
+        conn.execute("UPDATE bond_picks SET details = json_set(COALESCE(details, '{}'), ?, ?) WHERE id = ?",
+                     (f"$.{key}", value, pick_id))
+
+
 def set_bond_pick_detail(pick_id: int, key: str, value: Any, db_path: Path | str | None = None) -> None:
     path = Path(db_path) if db_path else DB_PATH
     with get_conn(path) as conn:
-        conn.execute("UPDATE bond_picks SET details = json_set(COALESCE(details, '{}'), ?, ?) WHERE id = ?",
-                     (f"$.{key}", value, pick_id))
+        _write_pick_detail(conn, pick_id, key, value)
 
 
 def set_bond_pick_reconciled(
@@ -4212,10 +4220,7 @@ def set_bond_pick_reconciled(
         if cur.rowcount == 0:
             return False
         for k, v in details.items():
-            conn.execute(
-                "UPDATE bond_picks SET details = json_set(COALESCE(details, '{}'), ?, ?) WHERE id = ?",
-                (f"$.{k}", v, pick_id),
-            )
+            _write_pick_detail(conn, pick_id, k, v)
         conn.commit()
     _invalidate_caches()
     return True

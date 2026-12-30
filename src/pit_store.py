@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import math
 import os
 import sqlite3
 from contextlib import closing
@@ -841,6 +842,63 @@ def replay_decision_outbox(
     return replayed
 
 
+def _slippage_bps(limit: float, price: float, selling: bool) -> float:
+    # Положительное отклонение — фактическая цена хуже лимита.
+    return round((limit - price if selling else price - limit) / limit * 10000, 2)
+
+
+def confirmed_execution(pick: dict) -> dict | None:
+    """Цена и объём привязаны к одной строке отчёта либо к её однозначным частям."""
+    selling = pick.get("kind") == "swap"
+    if pick.get("kind") not in ("swap", "pick", "week") or pick.get("status") != ("sold" if selling else "bought"):
+        return None
+    details = pick.get("details") or {}
+    fill = details.get("execution") if isinstance(details, dict) else None
+    if (not isinstance(fill, dict) or details.get("basis") not in ("confirmed", "manual")
+            or not fill.get("report") or fill["report"] != details.get("checked_report")):
+        return None
+    price, limit, qty, suggested = map(_clean_float, (
+        fill.get("price"), pick.get("price_limit"), fill.get("quantity"), pick.get("quantity")))
+    if (not all(x and math.isfinite(x) and x > 0 for x in (price, limit, qty, suggested))
+            or qty != pick.get("bought_qty")):
+        return None
+    return {"quantity": qty, "suggested": suggested, "price": price, "limit": limit,
+            "bps": _slippage_bps(limit, price, selling), "selling": selling}
+
+
+def _execution_outcome(dec: dict, conn: sqlite3.Connection) -> tuple[float | None, str]:
+    selling = dec["kind"] == "bond_swap_sold"
+    try:
+        meta = json.loads(dec.get("details_json") or "{}")
+    except (ValueError, TypeError):
+        return None, "invalid decision"
+    if not isinstance(meta, dict):
+        return None, "invalid decision"
+    ref = _clean_float(dec.get("ref_price"))
+    if not ref or not math.isfinite(ref) or ref <= 0:
+        return None, "missing limit"
+    # Прямые записи log_decision с явной ценой не являются отметками из приложения.
+    # На сайте с первого выпуска у обоих видов отметки присутствует manual_input.
+    if "manual_input" not in meta:
+        price = _clean_float(dec.get("exec_price"))
+        if price and math.isfinite(price) and price > 0:
+            return _slippage_bps(ref, price, selling), f"ref={ref}, exec={price}"
+        return None, "missing execution"
+    pid = _extract_pick_id(dec["details_json"])
+    row = conn.execute("SELECT * FROM bond_picks WHERE id=?", (pid,)).fetchone() if pid else None
+    if (not row or row["isin"] != dec["subject_isin"] or row["price_limit"] != ref
+            or (meta.get("account_id") and row["account_id"] != meta["account_id"])):
+        return None, "unmatched pick"
+    try:
+        details = json.loads(row["details"] or "{}")
+    except (TypeError, ValueError):
+        return None, "invalid pick"
+    fill = confirmed_execution({**dict(row), "details": details})
+    if not fill or fill["selling"] != selling:
+        return None, "no verified VTB execution"
+    return fill["bps"], f"VTB ref={ref}, exec={fill['price']}, qty={fill['quantity']}/{fill['suggested']}"
+
+
 def outcome_sweep(
     today: date | None = None,
     db_path: Path | str | None = None,
@@ -1012,20 +1070,21 @@ def outcome_sweep(
                     except Exception as e:
                         print("advisor_outcomes.measure failed:", e)
                     continue
-                # 1. Исполнение ВТБ vs ориентир сигнала (проскальзывание в б.п.)
-                if kind in ("bond_pick_bought", "bond_swap_sold") and (did, 0, "slippage_bps") not in existing:
-                    ref_p = _clean_float(dec.get("ref_price"))
-                    exec_p = _clean_float(dec.get("exec_price"))
-                    if ref_p and exec_p and ref_p > 0:
-                        diff = (exec_p - ref_p) if kind == "bond_pick_bought" else (ref_p - exec_p)
-                        bps = round(diff / ref_p * 10000.0, 2)
-                        pconn.execute(
-                            "INSERT OR IGNORE INTO decision_outcomes "
-                            "(decision_id, horizon_days, measured_at, metric, value, status, note) "
-                            "VALUES (?, 0, ?, 'slippage_bps', ?, 'measured', ?)",
-                            (did, now, bps, f"ref={ref_p}, exec={exec_p}"),
-                        )
-                        measured += 1
+                # До сверки цена отметки могла совпасть с лимитом по умолчанию.
+                # Пересчитываем и старые измерения, не меняя исходный decision_log.
+                if kind in ("bond_pick_bought", "bond_swap_sold"):
+                    value, note = _execution_outcome(dec, mconn)
+                    result = pconn.execute(
+                        "INSERT INTO decision_outcomes "
+                        "(decision_id, horizon_days, measured_at, metric, value, status, note) "
+                        "VALUES (?, 0, ?, 'slippage_bps', ?, ?, ?) "
+                        "ON CONFLICT(decision_id,horizon_days,metric) DO UPDATE SET "
+                        "measured_at=excluded.measured_at, value=excluded.value, status=excluded.status, note=excluded.note "
+                        "WHERE value IS NOT excluded.value OR status IS NOT excluded.status OR note IS NOT excluded.note",
+                        (did, now, value, "measured" if value is not None else "no_data", note),
+                    )
+                    measured += int(value is not None and result.rowcount)
+                    no_data += int(value is None and result.rowcount)
 
                 # Закрытия после решения: дневные бары не содержат времени возможного исполнения.
                 if kind not in regular_kinds:

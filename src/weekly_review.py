@@ -57,6 +57,7 @@ _RISK_HEADLINE = re.compile(
     r"дефолт|неплат[её]ж|неисполн|не[ -]?выплат|просроч|банкрот|реструктуризац|"
     r"понизил[аои]? .{0,30}рейтинг|сни[жз].{0,30}рейтинг|отозва.{0,30}рейтинг|"
     r"понижен.{0,30}рейтинг|отзыв.{0,30}рейтинг|делистинг|оферт|судебн|исков.{0,10}заявлен|"
+    r"рейтинг.{0,40}(?:понижен|снижен|отозван)|ухудш.{0,15}прогноз|прогноз.{0,32}(?:негативн|ухудш)|"
     r"приостанов.{0,24}торг|санкци|не в срок|не (?:исполнил|выплатил|погасил)", re.I
 )
 PART_KEY = "weekly_review:completed_part"
@@ -122,6 +123,8 @@ SYSTEM = (
     "Похожие события по разным выпускам не объединяй.\n"
     "- В summary уложи сам факт и короткое пояснение (всего 1–2 коротких предложения без воды и жаргона, "
     "простым человеческим языком), почему это важно и как влияет на держателя или рынок.\n"
+    "- Рейтинг и прогноз оцени отдельно. Снижение, отзыв и ухудшение прогноза важны, "
+    "подтверждение без ухудшения не является угрозой. Ссылайся на заголовок с этим действием.\n"
     "- Не путай похожие названия компаний (например, частный «Икс Холдинг» — не X5 / КЦ ИКС 5); "
     "если не уверен в точном тикере/ISIN — оставь ticker пустым.\n"
     "- ids обязательны: каждый fact ссылается на точные id строк из блока NEWS — не более 5 id на один факт; "
@@ -803,12 +806,315 @@ TG_PENDING_KEY = "weekly_review:tg_pending"
 TG_EXPIRED_KEY = "weekly_review:tg_expired"
 
 
+_RATING_AMBIGUOUS = frozenset({
+    "СИСТЕМА", "СИСТЕМ", "ПОЗИТИВ", "РЕЙТИНГ", "ПРОГНОЗ", "СТАТУС", "УРОВЕНЬ", "РОССИЯ", "РОССИИ",
+    "МОСКВА", "МОСКВЫ", "ГРУППА", "ГРУПП", "БАНК", "ФИНАНС", "КАПИТАЛ", "ХОЛДИНГ", "ЛИЗИНГ", "ИНВЕСТ",
+    "ТРАСТ", "ФОНД", "КОМПАНИЯ", "КОРПОРАЦИЯ", "ОБЛАСТЬ", "ОБЛАСТИ", "РЕГИОН", "ЦЕНТР", "СЕРВИС",
+    "ТРЕЙД", "ДОМ", "НЕФТЬ", "ГАЗ", "СЕТЬ", "СЕТИ", "МИР", "ГОД", "КОД", "РЫНОК",
+})
+_RATING_IMPROVED = re.compile(
+    r"с\s+«?(?:негативн\w*|развивающ\w*)»?\s+на\s+«?(?:стабильн\w*|позитивн\w*)»?"
+    r"|со?\s+«?стабильн\w*»?\s+на\s+«?позитивн\w*»?|измен\w*\s+прогноз\w*[^.?!;]{0,40}на\s+«?позитивн\w*»?"
+    r"|(?<!не\s)(?:снял\w*|снят\w*|вывел\w*|выведен\w*|выход\w*)[^.?!;]{0,40}?"
+    r"(?:(?:статус|из\s+списка|из\s+статуса|из[- ]под|из|с)\s+)?"
+    r"(?:«?(?:под\s+)?наблюдени\w*»?|пересмотр\w*(?:[^.?!;]{0,30}пониж\w*)?)", re.I,
+)
+_RATING_NEGATED = re.compile(
+    r"не\s+(?:был[аои]?\s+|стал[аои]?\s+|буд(?:ет|ут)\s+)?(?:пониз|пониж|сниз|сниж|отозв|отзыв|приостан|ухудш)\w*"
+    r"|(?:понижен|снижен|отозван|приостановлен|ухудшен)\w*\s+не\s+был[аои]?"
+    r"|без\s+(?:пониж|сниж|отзыв|ухудш)\w*"
+    r"|(?:нет|отсутств\w*|исключ\w*|не\s+(?:видит|ожида\w*|планир\w*|прогнозир\w*))\s+"
+    r"(?:(?:риск|угроз|основан|вероятност)\w*\s+(?:для\s+)?)?(?:пониж|сниж|отзыв|ухудш)\w*"
+    r"|(?:риск|угроз|основан|вероятност)\w*\s+(?:для\s+)?"
+    r"(?:пониж|сниж|отзыв|ухудш)\w*[^.?!;,]{0,35}(?:нет|отсутств\w*|исключ\w*|низк\w*|минимальн\w*)", re.I,
+)
+_RATING_THREAT = re.compile(
+    r"(?:пониз|пониж|сниз|сниж|отозв|отзыв|приостанов)\w*\s+"
+    r"(?:(?:действи|кредитн|долгосрочн|национальн|суверенн|корпоративн|сво)\w*\s+){0,2}рейтинг"
+    r"|рейтинг\w*[^.?!;]{0,40}(?:понижен\w*|понизил\w*|снижен(?!и\w)|снизил\w*|отозва\w*|приостановлен\w*|упал\w*|опустил\w*)"
+    r"|(?:ухудш|пониз|пониж|сниз|сниж)\w*\s+(?:свой\s+|его\s+|ее\s+|их\s+)?прогноз"
+    r"|прогноз\w*[^.?!;]{0,35}(?:ухудш\w*|понижен\w*|снижен(?!и\w)|негативн\w*)"
+    r"|негативн\w*\s+прогноз|со?\s+«?позитивн\w*»?\s+на\s+«?(?:стабильн\w*|развивающ\w*)»?"
+    r"|со?\s+«?стабильн\w*»?\s+на\s+«?развивающ\w*»?"
+    r"|со?\s+«?(?:стабильн|позитивн|развивающ)\w*»?\s+на\s+«?негативн\w*»?"
+    r"|«?под наблюдени|пересмотр\w*[^.?!;]{0,30}(?:пониж|сниж|негатив)|credit\s*watch\s*neg"
+    r"|(?:рейтинг\w*|уровн\w*)[\s:—–-]+«?(?:ru)?(?:d|sd|rd|ccc|cc|c|ссс|сс)(?:[+-])?(?:\(ru\)|\.ru)?(?![a-zа-я0-9])", re.I,
+)
+_RATING_SHIFT_UNKNOWN = re.compile(
+    r"(?<!не\s)измен\w*\s+(?:кредитн\w*\s+)?(?:прогноз|рейтинг)(?!\w*[^.?!;]*(?:на\s+«?позитивн|улучш\s+прогноз))", re.I,
+)
+_RATING_BENIGN = re.compile(
+    r"(?<!не\s)(?:подтвер(?:д|жд)\w*|сохран\w*|повыс\w*|повышен\w*|повыша\w*|улучш\w*\s+прогноз|присво\w*)|без\s+изменен\w*", re.I,
+)
+
+
+_FIN_FORECAST_TARGET = (
+    r"(?:(?:чист|операционн|валов|годов|квартальн|средн|ключев|реальн|номинальн|"
+    r"экономическ|финансов|темп|уровн|объем|рост|динамик|цен|курс|показател)\w*\s+){0,2}"
+    r"(?:прибыл\w*|выручк\w*|ввп\b|инфляц\w*|ставк\w*|дивиденд\w*|доход\w*|"
+    r"ebitda\b|ебитд\w*|capex\b|капзатрат\w*|рентабельност\w*|марж\w*|продаж\w*|"
+    r"добыч\w*|производств\w*|поставк\w*|экспорт\w*|импорт\w*|бюджет\w*|дефицит\w*|"
+    r"нефт(?:и|ь)\b|рубл\w*|спрос\w*|рынк\w*|экономик\w*|кредитован\w*|показател\w*|"
+    r"цен[аыу]?\b|рост[ау]?\b|долгов\w*\s+нагрузк\w*)"
+)
+_RATING_FIN_FORECAST = re.compile(
+    r"(?:(?:ухудш|пониз|пониж|сниз|сниж|измен|пересмотр|негативн)\w*\s+)?"
+    r"(?:(?:свой|его|ее|их|собственн|годов|квартальн|аналитическ)\w*\s+){0,2}"
+    r"(?:(?:финансов|макроэкономическ|экономическ|макро)\w*\s+прогноз\w*"
+    rf"|прогноз\w*\s+(?:по\s+)?{_FIN_FORECAST_TARGET})"
+    r"(?:(?:(?!рейтинг|прогноз)[^.?!;,]){0,30}(?:ухудшен\w*|понижен\w*|снижен(?!и\w)|негативн\w*(?!\s+прогноз)))?",
+    re.I,
+)
+_ACTION_START = (
+    r"(?:пониз|пониж|сниз|сниж|отозв|отзыв|приостанов|ухудш|"
+    r"подтвер(?:д|жд)|сохран|повыс|повышен|повыша|улучш|присво|измен|снял|снят|вывел|выведен|"
+    r"не\s+(?:был|стал|буд|видит|ожида|планир|прогнозир))"
+)
+_RATING_CLAUSE_HEAD = (
+    r"(?:кредитн\w*\s+|долгосрочн\w*\s+)?рейтинг|прогноз|"
+    r"(?:негативн|стабильн|позитивн|развивающ)\w*\s+прогноз|«?под\s+наблюдени|пересмотр"
+)
+_CLAUSE_SPLIT = re.compile(
+    r"\s*[;.!?]+\s*"
+    r"|,\s+(?:а|но|однако|при\s+этом|тогда\s+как|в\s+то\s+время\s+как)\s+"
+    rf"|,\s+(?=(?:{_ACTION_START}|{_RATING_CLAUSE_HEAD}|по\s+(?:[А-ЯЁA-Z]|выпуск|облигац|рейтинг)))"
+    rf"|\s+и\s+(?=(?:(?:одновременно|также|затем|позже|сразу|при\s+этом)\s+)?{_ACTION_START})"
+    rf"|\s+и\s+(?=(?:кредитн\w*\s+|долгосрочн\w*\s+)?рейтинг\w*[^,;.!?]{{1,50}}{_ACTION_START})",
+    re.I,
+)
+_DASH_CLAUSE_SPLIT = re.compile(rf"\s+[—–]\s+(?=(?:{_RATING_CLAUSE_HEAD}))", re.I)
+_CLAUSE_RATING_SIGNAL = re.compile(
+    r"рейтинг|прогноз|наблюден|пересмотр|credit\s*watch|"
+    r"пониз|пониж|сниз|сниж|отозв|отзыв|приостанов|ухудш|"
+    r"подтвер(?:д|жд)|повыс|повышен|повыша|сохран|присво|измен|снял|снят|вывел|вывед",
+    re.I,
+)
+_RATING_OUTLOOK_CLAUSE = re.compile(
+    r"прогноз|наблюдени|пересмотр|credit\s*watch|"
+    r"со?\s+«?(?:негативн|развивающ|стабильн|позитивн)\w*»?\s+на\s+«?(?:негативн|развивающ|стабильн|позитивн)",
+    re.I,
+)
+_RATING_COREF = re.compile(r"(?<![а-яa-z0-9])(?:его|ее|их)(?![а-яa-z0-9])", re.I)
+_RATING_GRADE_WORD = re.compile(r"^(?:ru)?(?:aaa|aa|a|bbb|bb|b|ccc|cc|c|d|sd|rd)(?:ru)?$", re.I)
+_RATING_LATIN_IGNORE = frozenset({
+    "acra", "raex", "nkr", "nra", "moody", "moodys", "fitch", "credit", "watch",
+    "neg", "negative", "pos", "positive", "stable", "developing", "esg",
+    "ebitda", "capex", "ifrs", "moex", "rub", "usd", "eur", "cny",
+})
+_RATING_NON_SUBJECT_PREFIXES = (
+    "акра", "агентств", "рейтинг", "прогноз", "наблюден", "пересмотр", "статус",
+    "уровн", "уровен", "шкал", "кредитн", "долгосрочн", "краткосрочн", "национальн",
+    "суверенн", "корпоративн", "международн", "финансов", "макро", "экономическ",
+    "самостоятельн", "собственн", "подтверд", "подтверж", "сохран", "повыс", "повыш", "пониз", "пониж",
+    "сниз", "сниж", "отозв", "отзыв", "приостанов", "ухудш", "улучш", "присво", "измен",
+    "снял", "снят", "вывел", "вывед", "помещ", "помест", "поставил", "оставил", "оставлен",
+    "упал", "опустил", "ожида", "планир", "прогнозир", "видит", "действ",
+    "негативн", "стабильн", "позитивн", "развивающ", "возможн", "вероятн",
+    "угроз", "основан", "причин", "просьб", "результат", "оценк",
+    "эмитент", "компан", "выпуск", "облигац", "бумаг", "обязательств", "дефолт",
+    "прибыл", "выручк", "инфляц", "ставк", "дивиденд", "доход", "рентабельност",
+    "марж", "продаж", "добыч", "производств", "поставк", "экспорт", "импорт", "бюджет",
+    "дефицит", "кредитован", "показател", "квартал", "годов", "средн",
+    "ключев", "чист", "операционн", "валов", "темп", "объем", "динамик",
+    "отсутств", "исключ", "включ", "низк", "минимальн", "находит", "также", "тоже",
+    "ранее", "теперь", "снова", "вновь", "однако", "тогда", "может", "могут", "должен",
+    "только", "одновременно", "затем", "позже", "сразу",
+)
+_RATING_NON_SUBJECT_EXACT = frozenset({
+    "эксперт", "ра", "нкр", "нра", "пао", "ао", "оао", "зао", "ооо", "гк", "афк", "ввп",
+    "банк", "банка", "банку", "банке", "банком", "банки", "банков",
+    "риск", "риска", "риску", "риске", "риски", "рисков",
+    "долг", "долга", "долгу", "долге", "долгом", "долги", "долгов",
+    "рынок", "рынка", "рынку", "рынке", "рынки", "рынков",
+    "спрос", "спроса", "спросу", "спросе", "выход", "выхода", "выходе",
+    "данных", "данным", "данные", "мнению", "мнения", "мнение", "итог", "итогам", "итогу", "итоги",
+    "свой", "своего", "своему", "своим", "свою", "свои", "своих",
+    "этот", "этого", "этой", "эту", "эти", "этих",
+    "был", "была", "было", "были", "стал", "стала", "стало", "стали", "будет", "будут",
+    "по", "на", "в", "во", "с", "со", "не", "ни", "без", "из", "из-под", "под", "для", "от", "до",
+    "но", "при", "к", "о", "об", "за", "и", "а", "или", "же", "уже", "еще", "нет", "все",
+    "его", "ее", "их", "год", "года", "году", "годы", "лет", "фоне", "цен", "цена", "цены",
+    "цену", "рост", "роста", "росту", "курс", "курса", "нефти", "нефть", "рубля", "рубль",
+    "другой", "другого", "один", "одного", "второй", "второго",
+})
+
+
+def _classify_rating(text: str) -> str:
+    norm = re.sub(r"\s+", " ", (text or "").lower().replace("ё", "е")).strip()
+    if not norm:
+        return "uncertain"
+    without_fin = _RATING_FIN_FORECAST.sub(" ", norm)
+    cleaned = _RATING_NEGATED.sub(" ", _RATING_IMPROVED.sub(" улучш прогноз ", without_fin))
+    if _RATING_THREAT.search(cleaned):
+        return "threat"
+    if _RATING_SHIFT_UNKNOWN.search(cleaned):
+        return "uncertain"
+    return "benign" if _RATING_BENIGN.search(cleaned) else "uncertain"
+
+
+def _is_non_subject_word(word: str) -> bool:
+    w = word.lower().replace("ё", "е")
+    return w in _RATING_NON_SUBJECT_EXACT or w.startswith(_RATING_NON_SUBJECT_PREFIXES)
+
+
+def _clause_has_other_subject(clause: str) -> bool:
+    if re.search(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b", clause.upper()):
+        return True
+    for tok in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", clause):
+        if tok.lower() not in _RATING_LATIN_IGNORE and not _RATING_GRADE_WORD.fullmatch(tok):
+            return True
+    for quoted in re.findall(r"[«\"]([^«»\"]+)[»\"]", clause):
+        if any(not _is_non_subject_word(w) for w in re.findall(r"[А-ЯЁа-яё]{2,}", quoted)):
+            return True
+    for word in re.findall(r"(?<![А-ЯЁа-яё])[А-ЯЁ][А-ЯЁа-яё-]{1,}", clause):
+        if not _is_non_subject_word(word):
+            return True
+    for m in re.finditer(
+        r"(?:рейтинг\w*|по\s+(?:выпуск\w*\s+|облигац\w*\s+)?)(?:(?:пао|ао|оао|зао|ооо|гк|афк)\s+)?([а-яё]{3,})",
+        clause.lower().replace("ё", "е"),
+    ):
+        if not _is_non_subject_word(m.group(1)):
+            return True
+    return False
+
+
+def _rating_subject(title: str, positions: list[dict[str, Any]]) -> bool:
+    """Сверяем с названием и кодом позиции. Эмитент из ответа модели может быть ошибочным."""
+    codes = {_clean_ticker(p.get(k)) for p in positions for k in ("isin", "secid")} - {""}
+    normalized = " ".join(re.findall(r"[А-ЯA-Z0-9]+", title.upper().replace("Ё", "Е")))
+    explicit = set(re.findall(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b", normalized))
+    if explicit & codes:
+        return True
+    if explicit:
+        return False
+    for clause in re.split(r"[;.!?]+", title.upper().replace("Ё", "Е")):
+        if not re.search(r"РЕЙТИНГ|ПРОГНОЗ|НАБЛЮДЕН", clause):
+            continue
+        words = set(re.findall(r"[А-ЯA-Z0-9]+", clause))
+        if any(code in words for code in codes if len(code) >= 3):
+            return True
+    for p in positions:
+        for name in _issuer_names(p.get("name"), bond=p.get("sec_type") in ("bond", "eurobond")):
+            if len(name) < 3 or name in _RATING_AMBIGUOUS:
+                continue
+            # Разрешаем только короткие падежные окончания, не совпадение по началу слова.
+            suffix = r"(?:А|У|Е|ОМ|Ы|И)?" if len(name) >= 5 and re.search("[А-Я]$", name) else ""
+            guard = r"(?! (?:НЕФТ|БАНК|ЭНЕРГО|МЕДИА))" if name == "ГАЗПРОМ" else ""
+            if re.search(rf"\b{re.escape(name)}{suffix}\b{guard}", normalized):
+                return True
+    return False
+
+
+def _split_rating_clauses(title: str) -> list[str]:
+    clauses: list[str] = []
+    for chunk in _CLAUSE_SPLIT.split(title):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        m = _DASH_CLAUSE_SPLIT.search(chunk)
+        if m and _CLAUSE_RATING_SIGNAL.search(chunk[:m.start()].lower().replace("ё", "е")):
+            parts = [p.strip() for p in _DASH_CLAUSE_SPLIT.split(chunk) if p and p.strip()]
+            clauses.extend(parts)
+        else:
+            clauses.append(chunk)
+    return clauses
+
+
+def _classify_title_for_positions(title: str, positions: list[dict[str, Any]]) -> str | None:
+    """При нескольких действиях привязывает действие и эмитента к одной части заголовка."""
+    clauses = _split_rating_clauses(title)
+    if len(clauses) <= 1:
+        return _classify_rating(title) if _rating_subject(title, positions) else None
+
+    bound: list[str] = []
+    active_owner = "none"
+    ambiguous = False
+    for clause in clauses:
+        if _rating_subject(clause, positions):
+            bound.append(clause)
+            active_owner = "own"
+            continue
+        norm_clause = clause.lower().replace("ё", "е")
+        has_fin_forecast = bool(_RATING_FIN_FORECAST.search(norm_clause))
+        stripped = _RATING_FIN_FORECAST.sub(" ", norm_clause) if has_fin_forecast else norm_clause
+        has_rating_signal = bool(_CLAUSE_RATING_SIGNAL.search(stripped))
+        if has_fin_forecast and not has_rating_signal:
+            continue
+        if _clause_has_other_subject(clause):
+            active_owner = "other"
+            continue
+        if not has_rating_signal or active_owner != "own":
+            continue
+        if _RATING_OUTLOOK_CLAUSE.search(stripped) or _RATING_COREF.search(stripped):
+            bound.append(clause)
+            continue
+        clause_status = _classify_rating(clause)
+        current_status = _classify_rating(", ".join(bound))
+        if clause_status == current_status or clause_status != "threat":
+            bound.append(clause)
+        else:
+            ambiguous = True
+
+    if not bound:
+        return None
+    if ambiguous:
+        return "uncertain"
+    return _classify_rating(", ".join(bound))
+
+
+def verify_ratings(facts: list[dict], lines: list[str], portfolio: list[dict]) -> None:
+    """После объединения пакетов сверяем вывод о рейтинге с заголовками, не с названием источника."""
+    titles = {}
+    for line in lines:
+        fields = line.split("|")
+        if len(fields) >= 4:
+            titles[fields[0].strip()] = " ".join(fields[3].split())
+    for fact in facts:
+        if fact["category"] != "рейтинг" or not fact["in_portfolio"]:
+            continue
+        matched = matching_positions(fact["ticker"], fact["issuer"], portfolio)
+        cited = [titles[i] for i in fact.get("ids", []) if i in titles]
+        relevant = []
+        by_status = {}
+        for t in cited:
+            st = _classify_title_for_positions(t, matched)
+            if st is not None:
+                relevant.append(t)
+                by_status[st] = t
+        summary_status = _classify_title_for_positions(fact["summary"], matched) or _classify_rating(fact["summary"])
+        if "threat" in by_status:
+            status = "threat"
+        elif (set(by_status) == {"benign"} and summary_status != "threat"
+              and len(relevant) == len(cited)):
+            status = "benign"
+        else:
+            status = "uncertain"
+        fact["rating_check"] = status
+        fact["importance"] = "важно" if status == "threat" else "заметно"
+        if status == "uncertain":
+            fact["summary"] = "Требует проверки. " + (relevant[0][:520] if relevant else
+                               "Источник не подтверждает рейтинговое действие по этой бумаге.")
+        else:
+            fact["summary"] = by_status[status][:600]
+        # Для уведомления используем название из портфеля, а не произвольную подпись модели.
+        if len(matched) == 1:
+            fact["issuer"] = matched[0].get("name") or fact["issuer"]
+
+
+def rating_fact_status(fact: dict) -> str:
+    """У старых обзоров и отложенных уведомлений остаётся только текст сводки."""
+    if str(fact.get("category") or "").strip().lower() != "рейтинг":
+        return "other"
+    return fact.get("rating_check") or _classify_rating(str(fact.get("summary") or ""))
+
+
 def _critical_portfolio_risks(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         f for f in facts
         if f.get("in_portfolio")
         and f.get("importance") == "важно"
         and f.get("category") in ("неплатёж", "суд", "рейтинг", "санкции")
+        and rating_fact_status(f) in ("other", "threat")
     ]
 
 
@@ -849,7 +1155,13 @@ def run(
     if isinstance(pending, dict) and pending.get("risks"):
         if pending.get("week") == week:
             if today.weekday() not in (0, 1) or db.has_weekly_review(week):
-                alerted = _send_critical_alert(week, pending["risks"])
+                current = [f for f in pending["risks"] if isinstance(f, dict)
+                           and rating_fact_status(f) in ("other", "threat")]
+                if not current:
+                    db.set_state(TG_PENDING_KEY, None)
+                    return {"status": "already_done" if db.has_weekly_review(week) else "not_run_day",
+                            "week": week, "tg_alerted": False, "task_status": "skip"}
+                alerted = _send_critical_alert(week, current)
                 if alerted:
                     db.set_state(TG_PENDING_KEY, None)
                 return {
@@ -942,6 +1254,7 @@ def run(
                 completed[key] = res
                 db.set_state(PART_KEY, {"week": week, "verified": completed})
         facts = parse_facts(raw_facts, portfolio, known_ids=news_line_ids(news_lines))
+        verify_ratings(facts, news_lines, portfolio)
         # Общерыночный лимит действует на выпуск целиком, независимо от числа пакетов.
         external = [f for f in facts if not f["in_portfolio"]]
         external.sort(key=lambda f: f["importance"] != "важно")

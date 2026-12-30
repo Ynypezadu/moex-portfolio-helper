@@ -44,6 +44,7 @@ STAGE_WAIT = "⏳ Оферта: ждём новый купон"
 STAGE_KEEP = "✅ Оферта: оставить"
 STAGE_SELL = "🔴 Оферта: продать на бирже"
 STAGE_PUT = "🔴 Оферта: предъявить к выкупу"
+STAGE_DEADLINE = "⚠️ Спорная оферта: проверьте уведомление ВТБ сегодня"
 STAGE_DISPUTED = "⚠️ Оферта: противоречивые данные биржи"
 STAGE_CONFLICT = "⚠️ Оферта: расхождение дат"
 LEGACY_CHOOSE = "🟡 Оферта: решай сам"
@@ -449,27 +450,86 @@ def _verified_notice(url: Any, isin: str, event: date) -> tuple[date, date] | No
         return None
 
 
-def _find_offer_notice(isin: str, event: date, today: date) -> dict[str, Any]:
-    """ИИ даёт адрес извещения. Условие берётся только из независимо полученного документа."""
+def _now_msk() -> datetime:
+    now = datetime.now(cu.MSK)
+    today = cu.today_msk()
+    return now if now.date() == today else datetime.combine(today, now.timetz())
+
+
+def _reserve_search(key: str, today: date) -> dict[str, Any] | None:
+    """Общий дневной лимит для обычного поиска и расследования спора."""
     import llm_providers as providers
     import llm_usage
-    from agent_brain import _call_llm_json_ex
-
-    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
-        return {}
     state = db.get_state(SEARCH_STATE_KEY, {}) or {}
-    key = f"{isin}:{event.isoformat()}"
     record = state.get(key, {})
     checked = _day(record.get("checked"))
     if (checked and (today - checked).days < SEARCH_RETRY_DAYS
             or sum(entry.get("checked") == today.isoformat() for entry in state.values()) >= SEARCH_DAILY_LIMIT
             or not providers.available(providers.PERPLEXITY) or llm_usage.budget_exceeded()):
-        return record.get("verified", {})
+        return None
     state = {k: v for k, v in state.items()
              if (_day(k.rsplit(":", 1)[-1]) or date.min) >= today}
-    record = {"checked": today.isoformat(), "verified": record.get("verified", {})}
-    state[key] = record
+    prev_verified = record.get("verified", {})
+    prev_verified_at = record.get("verified_at") or (record.get("checked") if prev_verified else None)
+    entry: dict[str, Any] = {"checked": today.isoformat(), "verified": prev_verified}
+    if prev_verified_at:
+        entry["verified_at"] = prev_verified_at
+    state[key] = entry
     db.set_state(SEARCH_STATE_KEY, state)
+    return state
+
+
+def _disputed_sources(isin: str, event: date, today: date) -> dict:
+    """Извещения дают справку по спору, но не разрешение на операцию."""
+    import offer_evidence as evidence
+    import llm_providers as providers
+    from agent_brain import _call_llm_json_ex
+
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+        return {}
+    issuer = evidence.issuer_evidence(isin, event, today)
+    key = f"dispute:{isin}:{event.isoformat()}"
+    record: dict[str, Any] = {}
+    try:
+        state = _reserve_search(key, today)
+        if state is not None:
+            record = state[key]
+            response = _call_llm_json_ex(
+                "Найди оригинал сообщения эмитента о выкупе облигаций по требованию владельцев или отмене "
+                "и отдельное извещение ВТБ о сроке приёма поручений клиентов для этого выпуска и даты выкупа. "
+                "Ищи только на e-disclosure.azipi.ru и www.vtb.ru. Верни JSON с полем urls, "
+                "списком до четырёх прямых адресов страниц. Не пересказывай условия.",
+                f"ISIN {isin}, дата выкупа {event:%d.%m.%Y}",
+                providers.PERPLEXITY_SEARCH_EFFORT, temperature=0.0, max_tokens=350, provider=providers.PERPLEXITY,
+            )
+            data = response.get("data") if isinstance(response, dict) and response.get("status") == "ok" else None
+            urls = data.get("urls") if isinstance(data, dict) else None
+            if isinstance(urls, list):
+                record["verified"] = evidence.verify_notices(urls[:4], isin, event)
+                record["verified_at"] = today.isoformat()
+                db.set_state(SEARCH_STATE_KEY, state)
+        else:
+            record = (db.get_state(SEARCH_STATE_KEY, {}) or {}).get(key, {}) or {}
+    except Exception as exc:
+        print(f"[offers] поиск документов {isin}: {type(exc).__name__}")
+        record = (db.get_state(SEARCH_STATE_KEY, {}) or {}).get(key, {}) or record
+    verified_at = _day(record.get("verified_at") or record.get("checked"))
+    verified = record.get("verified") if verified_at and 0 <= (today - verified_at).days < SEARCH_RETRY_DAYS else {}
+    return evidence.combine(issuer, verified or {})
+
+
+def _find_offer_notice(isin: str, event: date, today: date) -> dict[str, Any]:
+    """ИИ даёт адрес извещения. Условие берётся только из независимо полученного документа."""
+    import llm_providers as providers
+    from agent_brain import _call_llm_json_ex
+
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+        return {}
+    key = f"{isin}:{event.isoformat()}"
+    state = _reserve_search(key, today)
+    if state is None:
+        return ((db.get_state(SEARCH_STATE_KEY, {}) or {}).get(key) or {}).get("verified", {})
+    record = state[key]
     result = _call_llm_json_ex(
         "Найди опубликованный период действия пут-оферты по точному выпуску и дате. "
         "Ищи извещение депозитария www.psbank.ru/bank/press/depositary. "
@@ -491,6 +551,109 @@ def _find_offer_notice(isin: str, event: date, today: date) -> dict[str, Any]:
             record["verified"] = {}
         db.set_state(SEARCH_STATE_KEY, state)
     return record["verified"]
+
+
+def _disputed_card(item: dict, event: date, today: date, evidence: dict) -> dict:
+    """Событие, а не день публикации, связывает источники и одно предупреждение."""
+    issuer = evidence.get("issuer") or {}
+    broker = evidence.get("broker") or {}
+    day = event.isoformat()
+    isin = item["isin"].upper()
+    lines = [f"На {_fmt(day, year=True)} биржа одновременно указала выкуп и отмену или другое событие. "
+             "Прежняя рекомендация снята."]
+    status = issuer.get("status")
+    start, end = _window(issuer, event)
+    if status == "put":
+        lines.append("В раскрытии эмитента указан выкуп по требованию владельца.")
+        if start and end:
+            lines.append(f"Срок предъявления эмитенту с {_fmt(start.isoformat())} по {_fmt(end.isoformat())}.")
+    elif status == "cancelled":
+        lines.append("Найдено раскрытие об отмене выкупа.")
+    elif status == "conflict":
+        lines.append("В раскрытиях есть расхождения.")
+    else:
+        lines.append("Однозначного раскрытия эмитента пока нет.")
+    cutoff = _day(broker.get("deadline"))
+    cutoff_time: str | None = None
+    raw_time = str(broker.get("time") or "").strip()
+    tm = re.fullmatch(r"(\d{2}):(\d{2})", raw_time)
+    if tm and int(tm[1]) <= 23 and int(tm[2]) <= 59:
+        cutoff_time = raw_time
+    if broker.get("conflict") or (end and cutoff and cutoff > end):
+        lines.append("Сроки расходятся. Приём поручений ВТБ не подтверждён.")
+        cutoff = None
+        cutoff_time = None
+    elif cutoff:
+        clock = f" до {cutoff_time} МСК" if cutoff_time else ""
+        lines.insert(0, f"Срок приёма поручений ВТБ — {_fmt(cutoff.isoformat(), year=True)}{clock}.")
+    else:
+        lines.append("Отдельный срок приёма поручений ВТБ не подтверждён.")
+        cutoff_time = None
+    # При неизвестном сроке брокера ориентир нужен только для раннего предупреждения.
+    # Не подставляем его в качестве срока ВТБ и не подтверждаем действительность оферты.
+    limit = cutoff or end or event
+    deadline_time = cutoff_time if cutoff else None
+    before_deadline = today < limit
+    if not before_deadline and today == limit and deadline_time:
+        h, m = map(int, deadline_time.split(":"))
+        now = _now_msk()
+        now_on_day = now if now.date() == today else datetime.combine(today, now.timetz())
+        before_deadline = now_on_day < datetime(limit.year, limit.month, limit.day, h, m, tzinfo=cu.MSK)
+    urgent = False
+    if _positive(item.get("quantity")) and status != "cancelled" and before_deadline:
+        if cutoff or end:
+            remind = limit
+            for _ in range(WINDOW_BUFFER_TRADING_DAYS):
+                remind = cu.previous_trading_day(remind)
+        else:
+            remind = event - timedelta(days=UNKNOWN_WINDOW_BUFFER_DAYS)
+        urgent = today >= remind
+    for source in (issuer, broker):
+        if source.get("source"):
+            lines.append(source["source"])
+    if urgent:
+        if not cutoff and end:
+            lines.insert(0, f"Срок эмитента заканчивается {_fmt(end.isoformat(), year=True)}.")
+        elif not cutoff:
+            lines.insert(0, "Сроки не подтверждены. Есть риск пропустить приём поручений.")
+        lines.append("Что делать: откройте уведомление ВТБ. Не подавайте поручение по прежней рекомендации.")
+    else:
+        lines.append("Агент продолжает сверку.")
+    target = (
+        f"контроль до {limit.isoformat()} {deadline_time} МСК"
+        if urgent and deadline_time
+        else f"контроль до {limit.isoformat()}" if urgent else "дождаться уточнения"
+    )
+    return {
+        "ticker_or_isin": isin, "isin": isin, "secid": item.get("secid"),
+        "sec_type": "bond", "name": item.get("name"), "signal_type": "bond_offer",
+        "action": STAGE_DEADLINE if urgent else STAGE_DISPUTED, "horizon": f"до {_fmt(day)}",
+        "target": target,
+        "reason": "\n".join(lines),
+    }
+
+
+def deadline_alert_allowed(card: dict) -> bool:
+    """Проверяем срок ещё раз при отправке. Учитываем и старые скрытые карточки этого события."""
+    match = re.fullmatch(r"контроль до (\d{4}-\d\d-\d\d)(?: (\d\d):(\d\d) МСК)?", card.get("target") or "")
+    day = _day(match[1]) if match else None
+    now = _now_msk()
+    today = now.date()
+    if not day:
+        return False
+    if match[2] is not None:
+        h, m = int(match[2]), int(match[3])
+        if h > 23 or m > 59 or now >= datetime(day.year, day.month, day.day, h, m, tzinfo=cu.MSK):
+            return False
+    elif today >= day:
+        return False
+    with db.get_conn() as conn:
+        return not conn.execute(
+            "SELECT 1 FROM sent_ideas WHERE signal_type='bond_offer' AND action=? AND UPPER(isin)=? "
+            "AND horizon=? AND tg_sent=1 AND created_at>=? LIMIT 1",
+            (STAGE_DEADLINE, str(card.get("isin") or card.get("ticker_or_isin") or "").upper(), card.get("horizon"),
+             (today - timedelta(days=60)).isoformat()),
+        ).fetchone()
 
 
 def _event_cards(isin: str, horizon: str, since: str, visible: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -805,19 +968,25 @@ def _run_offer_advisor(portfolio: list[dict[str, Any]] | None) -> int:
                 disputes.pop(event_key, None)
             if event_key in disputes:
                 moex_cache.pop(event_key, None)
+                # Сохраняем запрет до потенциально долгого поиска документов или перезапуска.
+                if event_key not in saved_disputes:
+                    db.set_state(DISPUTED_KEY, disputes)
+                # Сначала убираем прежний совет, даже если сеть недоступна.
                 for old in prior:
-                    if old["action"] != STAGE_DISPUTED:
+                    if old["action"] not in (STAGE_DISPUTED, STAGE_DEADLINE):
                         db.hide_idea(old["id"])
-                if not any(old["action"] == STAGE_DISPUTED for old in prior):
-                    warning = {
-                        "ticker_or_isin": isin, "isin": isin, "secid": item.get("secid"),
-                        "sec_type": "bond", "name": item.get("name"), "signal_type": "bond_offer",
-                        "action": STAGE_DISPUTED, "horizon": event_horizon, "target": "сверить условия",
-                        "reason": f"На {_fmt(event, year=True)} биржа указала и выкуп по требованию "
-                                  "держателя, и отмену или другой тип события. Прежняя рекомендация "
-                                  "снята. Уточните условия у брокера.",
-                    }
+                try:
+                    evidence = _disputed_sources(isin, event, today)
+                except Exception as exc:
+                    print(f"[offers] источники спора {isin}: {type(exc).__name__}")
+                    evidence = {}
+                warning = _disputed_card(item, event, today, evidence)
+                if not any((old["action"], old["target"], old["reason"])
+                           == (warning["action"], warning["target"], warning["reason"])
+                           for old in prior):
                     if learning.save_idea(warning, "portfolio_alert"):
+                        for old in prior:
+                            db.hide_idea(old["id"])
                         created += 1
                 continue
             if info and info.get("kind") in ("call", "non_put"):

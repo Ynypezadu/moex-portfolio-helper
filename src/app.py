@@ -4977,7 +4977,8 @@ def bond_pick_bought(request: Request, pick_id: int, payload: dict[str, Any] = B
         qty = _positive(payload.get("quantity")) if typed else pick.get("quantity")
         if qty is None or not math.isfinite(qty) or qty <= 0 or qty != int(qty):
             raise HTTPException(status_code=400, detail="Сколько штук купили — целое число")
-        price = _user_price(payload.get("price")) or pick["price_limit"]
+        reported_price = _user_price(payload.get("price"))
+        price = reported_price or pick["price_limit"]
         if price is None or not 20 <= price <= 200:
             raise HTTPException(status_code=400, detail="Цена облигации — в процентах от номинала, например 98,5")
         details = json.loads(pick.get("details") or "{}")
@@ -4985,7 +4986,8 @@ def bond_pick_bought(request: Request, pick_id: int, payload: dict[str, Any] = B
         block_reason = _bond_pick_buy_block_reason(pick, details, account_id)
         if block_reason:
             raise HTTPException(status_code=409, detail=block_reason)
-        for key, value in (("basis", "manual" if typed else "assumed"), ("price_src", None), ("checked_report", None)):
+        for key, value in (("basis", "manual" if typed else "assumed"), ("price_src", None),
+                           ("checked_report", None), ("execution", None)):
             db.set_bond_pick_detail(pick_id, key, value)
         if not db.set_bond_pick_status(pick_id, "bought", qty, price, expect=("shown",)):
             raise HTTPException(status_code=409, detail="Уже отмечено — сначала «Отменить»")
@@ -5007,10 +5009,10 @@ def bond_pick_bought(request: Request, pick_id: int, payload: dict[str, Any] = B
             "agent_action": "pick",
             "human_action": "bought",
             "ref_price": pick.get("price_limit"),
-            "exec_price": price,
+            "exec_price": reported_price,
             "exec_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "quantity": qty,
-            "details": {"pick_id": pick_id, "manual_input": typed},
+            "details": {"pick_id": pick_id, "manual_input": typed, "account_id": pick.get("account_id")},
         }
         pit_store.enqueue_decision_outbox("bond_pick_bought", pick_id, pit_kwargs)
     try:
@@ -5055,7 +5057,7 @@ def bond_pick_cancel(request: Request, pick_id: int):
                     raise HTTPException(409, "Остаток изменился. Отмена не выполнена, проверьте портфель.")
         else:
             db.unmute_bond(pick["isin"] or "", account_id=pick.get("account_id"))
-        for key in ("basis", "price_src", "checked_report", "added_stamp", "added_generation", "added_account", "undo"):
+        for key in ("basis", "price_src", "checked_report", "execution", "added_stamp", "added_generation", "added_account", "undo"):
             db.set_bond_pick_detail(pick_id, key, None)
         pit_kwargs = {
             "subject_isin": pick.get("isin"),
@@ -5150,7 +5152,8 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
         qty = _positive(payload.get("quantity")) if typed else pick.get("quantity")
         if qty is None or not math.isfinite(qty) or qty <= 0 or qty != int(qty):
             raise HTTPException(status_code=400, detail="Сколько штук продали — целое число")
-        price = _user_price(payload.get("price")) or pick["price_limit"]
+        reported_price = _user_price(payload.get("price"))
+        price = reported_price or pick["price_limit"]
         if price is None or not 20 <= price <= 200:
             raise HTTPException(status_code=400, detail="Цена облигации — в процентах от номинала, например 98,5")
         saved_gen = _swap_saved_generation(pick, _swap_pick_details(pick))
@@ -5161,7 +5164,11 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
                     status_code=409,
                     detail="Портфель обновился — пересчитайте замены перед отметкой продажи",
                 )
-        db.set_bond_pick_detail(pick_id, "basis", "manual" if typed else "assumed")
+        if pick.get("status") != "shown":
+            raise HTTPException(status_code=409, detail="Уже отмечено — сначала «Отменить»")
+        for key, value in (("basis", "manual" if typed else "assumed"),
+                           ("checked_report", None), ("execution", None)):
+            db.set_bond_pick_detail(pick_id, key, value)
         if not db.set_bond_pick_status(pick_id, "sold", qty, price, expect=("shown",)):
             raise HTTPException(status_code=409, detail="Уже отмечено — сначала «Отменить»")
         undo = db.sell_portfolio_bond(pick["isin"] or "", qty, account_id=pick.get("account_id"))
@@ -5175,10 +5182,10 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
             "agent_action": "swap_sell",
             "human_action": "sold",
             "ref_price": pick.get("price_limit"),
-            "exec_price": price,
+            "exec_price": reported_price,
             "exec_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "quantity": qty,
-            "details": {"pick_id": pick_id, "manual_input": typed},
+            "details": {"pick_id": pick_id, "manual_input": typed, "account_id": pick.get("account_id")},
         }
         pit_store.enqueue_decision_outbox("bond_swap_sold", pick_id, pit_kwargs)
     try:

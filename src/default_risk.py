@@ -1069,7 +1069,7 @@ def tainted_issuers(today: date | None = None) -> dict[str, Any]:
 
     # 7. Важные факты еженедельного обзора (weekly_reviews) по бумагам портфеля за 20 дней
     try:
-        from weekly_review import matching_positions
+        from weekly_review import matching_positions, rating_fact_status
 
         since_wr = (today - timedelta(days=WEEKLY_REVIEW_TAINTED_DAYS)).isoformat()
         reviews = db.get_weekly_reviews(limit=6)
@@ -1087,6 +1087,8 @@ def tainted_issuers(today: date | None = None) -> dict[str, Any]:
                 cat = str(f.get("category") or "").strip().lower()
                 imp = str(f.get("importance") or "").strip().lower()
                 if cat not in WEEKLY_REVIEW_TAINTED_CATEGORIES or imp != "важно":
+                    continue
+                if rating_fact_status(f) not in ("other", "threat"):
                     continue
                 if portfolio_cache is None:
                     portfolio_cache = db.get_portfolio()

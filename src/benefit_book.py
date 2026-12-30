@@ -525,6 +525,25 @@ def quality(ideas, picks, history, fund, today):
     return _annotate_quality_status(sorted(groups.values(), key=lambda g: (g["source"] != "Для показа", g["title"], g["rev"])))
 
 
+def execution_vs_advice(picks: list[dict]) -> list[dict]:
+    """По одной записи на исполненную рекомендацию, включая сделки без нажатия кнопки."""
+    from statistics import median
+    from pit_store import confirmed_execution
+
+    sides = {False: [], True: []}
+    for pick in picks:
+        if fill := confirmed_execution(pick):
+            sides[fill["selling"]].append(fill)
+    return [
+        {"side": "Продажи" if selling else "Покупки", "n": len(rows),
+         "within": sum(r["bps"] <= 0 for r in rows),
+         "less": sum(r["quantity"] < r["suggested"] for r in rows),
+         "more": sum(r["quantity"] > r["suggested"] for r in rows),
+         "median_bps": round(median(r["bps"] for r in rows), 2)}
+        for selling, rows in sides.items() if rows
+    ]
+
+
 def build(data: dict[str, Any], today: str, *, current_only: bool = False) -> dict[str, Any]:
     """Книга пользы из готовых данных (чистая функция).
     data: trades (user_trades + signal_type идеи), ideas (оценённые идеи журнала), picks (bond_picks),
@@ -551,6 +570,7 @@ def build(data: dict[str, Any], today: str, *, current_only: bool = False) -> di
     ) if key not in have]
     return {
         "updated": today,
+        "execution": execution_vs_advice(data.get("picks") or []),
         "quality": quality(data.get("ideas") or [], data.get("picks") or [],
                            data.get("history") or [], fund, today) if not current_only else [],
         "fund": FUND,

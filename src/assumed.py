@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
@@ -840,6 +841,29 @@ def _check_bond(isin: str, rows: list[dict[str, Any]], before: dict[str, Any], a
                           want=p.get("bought_qty") or 0, used=used_deals)
     handled_ids: set[int] = set()
 
+    def execution(p: dict, qty: float) -> dict | None:
+        """Независимая сверка для статистики. Остатки и введённые вручную цифры не заменяют сделки."""
+        selling = p["kind"] == "swap"
+        if (len(tapped_buy) + len(tapped_sell) > 1 or done_buy or done_sell
+                or (any_buys and any_sells) or (pick_basis(p) == "manual" and p["status"] in ("sold", "bought")
+                                                and p.get("bought_qty") != qty)):
+            return None
+        since = msk_day(p["created_at"])
+        if not since or (before.get("account_id") and p.get("account_id") != before["account_id"]):
+            return None
+        # Не обрезаем сделки до желаемого количества. Должен совпасть весь объём по выпуску.
+        trades = _report_deals(report, isin, "sell" if selling else "buy", since, until=r_day, undated_ok=True)
+        if not trades or trades[0] != qty or not math.isfinite(trades[1]) or trades[1] <= 0:
+            return None
+        if p["status"] not in ("sold", "bought"):
+            eligible = [r for r in rows if (r["kind"] == "swap") == selling
+                        and (r["status"] == "shown"
+                             or (not selling and r["status"] == "cancelled" and pick_basis(r) == "not_seen"))
+                        and (msk_day(r["created_at"]) or "") <= (trades[2] or r_day)]
+            if len(eligible) != 1 or eligible[0]["id"] != p["id"]:
+                return None
+        return {"quantity": qty, "price": trades[1], "report": r_day}
+
     if change > 0:
         already_bought = sum(p.get("bought_qty") or 0 for p in done_buy)
         left = max(0.0, change - already_bought)
@@ -850,11 +874,13 @@ def _check_bond(isin: str, rows: list[dict[str, Any]], before: dict[str, Any], a
             left -= qty
             handled_ids.add(p["id"])
             if pick_basis(p) == "manual":
+                db.set_bond_pick_detail(p["id"], "execution", execution(p, qty))
                 db.set_bond_pick_detail(p["id"], "checked_report", r_day)   # цифры пользователя не правим
                 continue
             deals = _report_deals(report, isin, "buy", msk_day(p["created_at"]) or at(p), want=qty, used=used_deals)
             if _set_pick(p, "bought", qty, deals[1] if deals else p.get("bought_price"), p.get("bought_at"),
-                         basis="confirmed", price_src="report" if deals else "limit", checked_report=r_day):
+                         basis="confirmed", price_src="report" if deals else "limit", checked_report=r_day,
+                         execution=execution(p, qty)):
                 events.append({"what": "bond_bought", "name": name, "qty": qty})
         if left > 0 and not tapped_buy:
             # Показанные строки и строки «в отчёте не видно» (нажимал «Купил», прошлый отчёт не показал — этот показал)
@@ -870,7 +896,8 @@ def _check_bond(isin: str, rows: list[dict[str, Any]], before: dict[str, Any], a
                 close = None if deals else _close_on(p.get("secid"), msk_day(p["created_at"]))
                 price, src = (deals[1], "report") if deals else (close, "market") if close else (p.get("price_limit"), "limit")
                 when = _stamp(deals[2]) if deals and deals[2] else p["created_at"]
-                if _set_pick(p, "bought", left, price, when, basis="confirmed", price_src=src, checked_report=r_day):
+                if _set_pick(p, "bought", left, price, when, basis="confirmed", price_src=src, checked_report=r_day,
+                             execution=execution(p, left)):
                     events.append({"what": "bond_bought", "name": name, "qty": left})
     elif change < 0:
         already_sold = sum(p.get("bought_qty") or 0 for p in done_sell)
@@ -882,11 +909,13 @@ def _check_bond(isin: str, rows: list[dict[str, Any]], before: dict[str, Any], a
             gone -= qty
             handled_ids.add(p["id"])
             if pick_basis(p) == "manual":
+                db.set_bond_pick_detail(p["id"], "execution", execution(p, qty))
                 db.set_bond_pick_detail(p["id"], "checked_report", r_day)
                 continue
             deals = _report_deals(report, isin, "sell", msk_day(p["created_at"]) or at(p), want=qty, used=used_deals)
             if _set_pick(p, "sold", qty, deals[1] if deals else p.get("bought_price"), p.get("bought_at"),
-                         basis="confirmed", price_src="report" if deals else "limit", checked_report=r_day):
+                         basis="confirmed", price_src="report" if deals else "limit", checked_report=r_day,
+                         execution=execution(p, qty)):
                 events.append({"what": "bond_sold", "name": name, "qty": qty})
         if gone > 0 and not tapped_sell:
             shown = [p for p in rows if p["kind"] == "swap" and p["status"] == "shown" and (msk_day(p["created_at"]) or "") <= r_day]
@@ -897,7 +926,7 @@ def _check_bond(isin: str, rows: list[dict[str, Any]], before: dict[str, Any], a
                 p = shown[-1]
                 price, src = (deals[1], "report") if deals else (p.get("price_limit"), "limit")
                 if _set_pick(p, "sold", gone, price, _stamp(deals[2]) if deals and deals[2] else _stamp(r_day),
-                             basis="confirmed", price_src=src, checked_report=r_day):
+                             basis="confirmed", price_src=src, checked_report=r_day, execution=execution(p, gone)):
                     events.append({"what": "bond_sold", "name": name, "qty": gone})
 
     mutual_cancel = bool(change == 0 and tapped_buy and tapped_sell and not (any_buys or any_sells))

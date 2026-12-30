@@ -1,7 +1,7 @@
 """Тесты признака №13 в советнике по пут-офертам (offers.py + learning.py + tainted + scout)."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -550,3 +550,201 @@ def test_disputed_offer_retracts_advice_and_blocks_fallback_until_resolved(monke
     rows.append([day, "Оферта (отменено)"])
     assert offers.run_offer_advisor([bond]) == 0 and not fallback
     assert not db.get_visible_cards() and not db.get_state(offers.DISPUTED_KEY)
+
+
+_EVIDENCE_ISIN = "RU000A101234"
+_EVENT = date(2026, 11, 30)
+_OFFER = f"Выкуп {_EVIDENCE_ISIN} по требованию владельцев. Дата выкупа 30.11.2026. "
+_VTB = "Окончание приёма поручений брокером ВТБ — 27 ноября 2026 г. до 16:00 МСК."
+
+
+def test_disputed_broker_requires_exact_source_and_time():
+    import offer_evidence as oe
+
+    parse = lambda t: oe.parse_vtb(t, _EVIDENCE_ISIN, _EVENT)
+    assert parse(_OFFER + _VTB) == {"deadline": "2026-11-27", "time": "16:00"}
+    for body in [
+        _OFFER.replace("30.11", "29.11") + _VTB,
+        _OFFER.replace("Дата выкупа", "Дата публикации") + _VTB,
+        _OFFER + _VTB + " RU000A101235",
+        _OFFER + _VTB.replace("брокером ВТБ", "депозитарием ВТБ"),
+        _OFFER + _VTB.replace("16:00 МСК", "16:00"),
+        _OFFER + _VTB.replace("27 ноября", "1 декабря"),
+        _OFFER + "ВТБ принимает поручения 20.11.2026 до 14:00 МСК, расчёты не позднее 25.11.2026.",
+        _OFFER + "Оферта отменена. " + _VTB,
+        _OFFER + _VTB + " ВТБ принимает поручения до 25.11.2026.",
+    ]:
+        assert not parse(body), body
+
+
+def test_disputed_issuer_reads_original_body_and_rejects_mixed_releases():
+    from contextlib import closing
+    import disclosure_feed
+    import gzip
+    import offer_evidence as oe
+
+    today = cu.today_msk()
+    doc = (f"Приобретение {_EVIDENCE_ISIN} по требованию владельцев. "
+           "Дата приобретения по требованию владельцев (30.11.2026). "
+           "Период предъявления Биржевых облигаций к приобретению: с 24 ноября 2026 года по 27 ноября 2026 года. "
+           "Код участника торгов MC1234567890.")
+    def add(i, body):
+        with closing(disclosure_feed._conn()) as conn, conn:
+            conn.execute("INSERT INTO disclosures (msg_id,published,first_seen_at,title,url,body_gz) VALUES(?,?,?,?,?,?)",
+                         (i, today.isoformat(), today.isoformat(), "Приобретение",
+                          f"{disclosure_feed.HOST}/messages/{i}/buyback", gzip.compress(body.encode())))
+    add(1, doc + " RU000A101235")
+    add(2, doc.replace("30.11", "29.11"))
+    assert not oe.issuer_evidence(_EVIDENCE_ISIN, _EVENT, today)
+    add(3, doc)
+    found = oe.issuer_evidence(_EVIDENCE_ISIN, _EVENT, today)
+    assert (found["status"], found["window_start"], found["window_end"]) == ("put", "2026-11-24", "2026-11-27")
+    add(4, _OFFER + "Оферта отменена.")
+    assert oe.issuer_evidence(_EVIDENCE_ISIN, _EVENT, today)["status"] == "conflict"
+    assert oe._issuer(_OFFER.replace("30.11.2026", "30.11.2026 перенесена на 05.12.2026"),
+                      _EVIDENCE_ISIN, _EVENT, "u")["status"] == "conflict"
+
+
+def test_disputed_verifies_links_not_model_claims_and_shares_budget(monkeypatch):
+    import agent_brain
+    import llm_providers
+    import offer_evidence as oe
+
+    url = "https://www.vtb.ru/personal/investicii/news/buyback/"
+    downloads, searches = [], []
+    def lookup(*args, **kw):
+        searches.append(args[1])
+        return {"status": "ok", "data": {"urls": [url, url, "https://www.vtb.ru.example.org/news/x",
+                                                  "https://example.org/"], "deadline": "2026-11-26"}}
+    monkeypatch.setattr(oe, "_document", lambda addr: downloads.append(addr) or _OFFER + _VTB)
+    monkeypatch.setattr(agent_brain, "_call_llm_json_ex", lookup)
+    monkeypatch.setattr(llm_providers, "available", lambda *a: True)
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    for _ in range(2):
+        data = offers._disputed_sources(_EVIDENCE_ISIN, _EVENT, cu.today_msk())
+        assert data["broker"] == dict(deadline="2026-11-27", time="16:00", source=url)
+    assert len(searches) == 1 and downloads == [url]
+    monkeypatch.setattr(offers, "SEARCH_DAILY_LIMIT", 1)
+    assert offers._find_offer_notice(_EVIDENCE_ISIN, _EVENT, cu.today_msk()) == {}
+    assert len(searches) == 1
+    monkeypatch.setattr(llm_providers, "available", lambda *a: False)
+    assert not offers._disputed_sources(_EVIDENCE_ISIN, _EVENT, _EVENT)["broker"]
+
+
+def test_disputed_deadline_one_alert_across_refresh_and_resolution(monkeypatch):
+    bond = dict(_item(99, days=5, isin=_EVIDENCE_ISIN), quantity=10, currency="RUB", sec_type="bond")
+    issuer = {"status": "put", "window_start": "2026-11-23", "window_end": "2026-11-29"}
+    broker = {"deadline": "2026-11-27", "time": "16:00"}
+    monkeypatch.setattr(offers, "_disputed_sources", lambda *a: {"issuer": issuer, "broker": broker})
+    monkeypatch.setattr(offers, "offer_info", lambda *a: {"conflict": True})
+    assert offers.run_offer_advisor([bond]) == 1
+    card, = db.get_visible_cards()
+    assert card["action"] == offers.STAGE_DEADLINE and tg_notifier.tg_allowed(card)
+    assert "27.11.2026 до 16:00 МСК" in card["reason"]
+    assert offers.run_offer_advisor([bond]) == 0
+    assert tg_notifier.tg_allowed(card)  # после недоставки допускается повтор
+    db.mark_ideas_tg_sent([card["id"]])
+    broker["time"] = "15:00"
+    assert offers.run_offer_advisor([bond]) == 1
+    updated, = db.get_visible_cards()
+    assert "15:00 МСК" in updated["reason"] and not tg_notifier.tg_allowed(updated)
+    monkeypatch.setattr(offers, "offer_info", lambda *a: {"kind": "non_put"})
+    offers.run_offer_advisor([bond])
+    assert not db.get_visible_cards() and not db.get_state(offers.DISPUTED_KEY)
+
+
+def test_disputed_never_substitutes_issuer_for_broker_or_posts_late(monkeypatch):
+    bond = dict(_item(99, days=5, isin=_EVIDENCE_ISIN), quantity=1)
+    ev = {"issuer": {"status": "put", "window_start": "2026-11-22", "window_end": "2026-11-27"}}
+    card = offers._disputed_card(bond, _EVENT, cu.today_msk(), ev)
+    assert "Срок эмитента" in card["reason"] and "ВТБ не подтверждён" in card["reason"]
+    assert tg_notifier.tg_allowed(card)
+    unknown = offers._disputed_card(bond, _EVENT, cu.today_msk(), {})
+    assert unknown["action"] == offers.STAGE_DEADLINE and "Сроки не подтверждены" in unknown["reason"]
+    assert offers._disputed_card(bond, _EVENT, date(2026, 11, 12), {})["action"] == offers.STAGE_DISPUTED
+    monkeypatch.setattr(cu, "today_msk", lambda now=None: date(2026, 11, 27))
+    assert not tg_notifier.tg_allowed(card)
+
+
+def test_disputed_negated_cancellation_not_treated_as_cancelled():
+    import offer_evidence as oe
+
+    for phrase in ("Оферта не отменена.", "Выкуп не был отменён.", "Оферта отменена не была."):
+        res = oe._issuer(_OFFER + phrase, _EVIDENCE_ISIN, _EVENT, "https://e-disclosure.azipi.ru/messages/1")
+        assert res["status"] == "put", phrase
+    assert oe._issuer(_OFFER + "Оферта отменена.", _EVIDENCE_ISIN, _EVENT, "u")["status"] == "cancelled"
+    assert oe.parse_vtb(_OFFER + "Оферта не отменена. " + _VTB, _EVIDENCE_ISIN, _EVENT) == {
+        "deadline": "2026-11-27", "time": "16:00",
+    }
+
+
+def test_disputed_last_day_msk_time_dedup_and_staleness_on_actual_send(monkeypatch):
+    import app as app_module
+
+    bond = dict(_item(99, days=5, isin=_EVIDENCE_ISIN), quantity=10, currency="RUB", sec_type="bond")
+    db.save_portfolio([bond])
+    ev_timed = {"broker": {"deadline": "2026-11-27", "time": "16:00"}}
+    ev_notime = {"broker": {"deadline": "2026-11-27", "time": None}}
+    monkeypatch.setattr(offers, "offer_info", lambda *a: {"conflict": True})
+
+    # В последний день ДО подтверждённого времени ВТБ МСК — один шанс на отправку.
+    monkeypatch.setattr(cu, "today_msk", lambda now=None: date(2026, 11, 27))
+    monkeypatch.setattr(offers, "_now_msk", lambda: datetime(2026, 11, 27, 10, 0, tzinfo=cu.MSK))
+    monkeypatch.setattr(offers, "_disputed_sources", lambda *a: ev_timed)
+    assert offers.run_offer_advisor([bond]) == 1
+    card, = db.get_visible_cards()
+    assert card["action"] == offers.STAGE_DEADLINE and card["target"] == "контроль до 2026-11-27 16:00 МСК"
+
+    sent_batches: list[list[dict]] = []
+    monkeypatch.setattr(app_module, "send_telegram_digest", lambda items: (sent_batches.append(list(items)) or True, list(items)))
+    assert app_module._send_unsent_to_telegram() is True
+    assert len(sent_batches) == 1 and [c["id"] for c in sent_batches[0]] == [card["id"]]
+
+    # Обновление текста в тот же день после фактической отправки не шлёт повторно.
+    ev_timed["broker"]["time"] = "15:00"
+    assert offers.run_offer_advisor([bond]) == 1
+    assert app_module._send_unsent_to_telegram() is True
+    assert len(sent_batches) == 1
+
+    # Неотправленная карточка при фактической отправке ПОСЛЕ времени ВТБ МСК глохнет.
+    db.init_db()
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM sent_ideas")
+    db.save_portfolio([bond])
+    ev_timed["broker"]["time"] = "16:00"
+    assert offers.run_offer_advisor([bond]) == 1
+    monkeypatch.setattr(offers, "_now_msk", lambda: datetime(2026, 11, 27, 16, 0, tzinfo=cu.MSK))
+    assert offers._disputed_card(bond, _EVENT, date(2026, 11, 27), ev_timed)["action"] == offers.STAGE_DISPUTED
+    assert app_module._send_unsent_to_telegram() is True
+    assert len(sent_batches) == 1
+
+    # В последний день при неизвестном времени ВТБ — молчим и при генерации, и при отправке.
+    assert offers._disputed_card(bond, _EVENT, date(2026, 11, 27), ev_notime)["action"] == offers.STAGE_DISPUTED
+    stale_card = offers._disputed_card(bond, _EVENT, date(2026, 11, 26), ev_notime)
+    assert stale_card["action"] == offers.STAGE_DEADLINE and stale_card["target"] == "контроль до 2026-11-27"
+    assert not tg_notifier.tg_allowed(stale_card)
+
+
+def test_disputed_search_failure_keeps_ban_and_local_evidence(monkeypatch):
+    from contextlib import closing
+    import agent_brain
+    import disclosure_feed
+    import gzip
+    import llm_providers
+
+    today = cu.today_msk()
+    doc = (_OFFER + "Период предъявления Биржевых облигаций к приобретению: с 24.11.2026 по 27.11.2026.")
+    with closing(disclosure_feed._conn()) as conn, conn:
+        conn.execute("INSERT INTO disclosures (msg_id,published,first_seen_at,title,url,body_gz) VALUES(?,?,?,?,?,?)",
+                     (77, today.isoformat(), today.isoformat(), "Приобретение",
+                      f"{disclosure_feed.HOST}/messages/77/buyback", gzip.compress(doc.encode())))
+    monkeypatch.setattr(llm_providers, "available", lambda *a: True)
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    monkeypatch.setattr(agent_brain, "_call_llm_json_ex", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("net")))
+    monkeypatch.setattr(offers, "offer_info", lambda *a: {"conflict": True})
+
+    bond = dict(_item(99, days=5, isin=_EVIDENCE_ISIN), quantity=5)
+    assert offers.run_offer_advisor([bond]) == 1
+    assert f"{_EVIDENCE_ISIN}:{_EVENT.isoformat()}" in (db.get_state(offers.DISPUTED_KEY) or {})
+    card, = db.get_visible_cards()
+    assert "В раскрытии эмитента указан выкуп" in card["reason"] and "24.11 по 27.11" in card["reason"]

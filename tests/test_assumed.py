@@ -1586,3 +1586,92 @@ def test_undo_in_snapshot_handles_legacy_global_generation():
     # Старая отметка без scope помнит глобальное поколение — отчёт любого счёта её снимает, как раньше.
     assert assumed._undo_in_snapshot({"generation": 9}, before)
     assert not assumed._undo_in_snapshot({"generation": 5}, before)
+
+
+def _measured_execution():
+    import pit_store
+    from contextlib import closing
+
+    pit_store.outcome_sweep(today=TODAY)
+    with closing(sqlite3.connect(pit_store.pit_path())) as conn:
+        return conn.execute(
+            "SELECT status, value FROM decision_outcomes WHERE metric='slippage_bps' ORDER BY decision_id"
+        ).fetchall()
+
+
+def test_bond_click_waits_for_report_and_replaces_old_zero(client):
+    import pit_store
+    from contextlib import closing
+
+    pid, = db.save_bond_picks([pick_row()])
+    assert client.post(f"/api/bond-picks/{pid}/bought",
+                       headers={"X-Requested-With": "XMLHttpRequest"}, json={}).status_code == 200
+    set_bought_at(pid)
+    assert _measured_execution() == [("no_data", None)]
+    # Моделируем уже рассчитанный ноль в старой установке.
+    with closing(sqlite3.connect(pit_store.pit_path())) as conn, conn:
+        conn.execute("UPDATE decision_outcomes SET status='measured', value=0 WHERE metric='slippage_bps'")
+        original = conn.execute("SELECT * FROM decision_log").fetchall()
+    upload([bond_row(10)], report("2026-11-12", [deal("buy", 5, 99.0, OPENED, isin=BOND),
+                                               deal("buy", 5, 99.2, OPENED, isin=BOND)]))
+    assert _measured_execution() == [("measured", -40.2)]
+    assert _measured_execution() == [("measured", -40.2)]
+    with closing(sqlite3.connect(pit_store.pit_path())) as conn:
+        assert conn.execute("SELECT * FROM decision_log").fetchall() == original
+    assert benefit_book.execution_vs_advice([get_pick(pid)]) == [
+        dict(side="Покупки", n=1, within=1, less=0, more=0, median_bps=-40.2)]
+
+
+@pytest.mark.parametrize("qty,price,expected", [(0, 0, None), (6, 99.5, None), (10, 99.5, 0.0), (12, 99.7, None)])
+def test_only_fully_priced_volume_counts_against_limit(client, qty, price, expected):
+    pid, = db.save_bond_picks([pick_row()])
+    assert client.post(f"/api/bond-picks/{pid}/bought",
+                       headers={"X-Requested-With": "XMLHttpRequest"}, json={}).status_code == 200
+    set_bought_at(pid)
+    upload([bond_row(10)], report("2026-11-12", [deal("buy", qty, price, OPENED, isin=BOND)] if qty else []))
+    assert _measured_execution() == [("no_data" if expected is None else "measured", expected)]
+    assert bool(benefit_book.execution_vs_advice([get_pick(pid)])) == (expected is not None)
+
+
+@pytest.mark.parametrize("side,price", [("buy", 99.1), ("sell", 99.9)])
+def test_report_execution_without_click_and_smaller_volume(side, price):
+    selling = side == "sell"
+    pid, = db.save_bond_picks([pick_row("swap" if selling else "pick")])
+    db.save_portfolio([bond_row(20)])
+    rep = report("2026-11-12", [deal(side, 6, price, OPENED, isin=BOND)])
+    for _ in range(2):
+        upload([bond_row(14 if selling else 26)], rep)
+        assert benefit_book.execution_vs_advice([get_pick(pid)]) == [
+            dict(side="Продажи" if selling else "Покупки", n=1, within=1, less=1, more=0, median_bps=-40.2)]
+
+
+def test_sell_click_slippage_uses_report_not_limit(client):
+    db.save_portfolio([bond_row(20)])
+    pid, = db.save_bond_picks([pick_row("swap")])
+    assert client.post(f"/api/bond-picks/{pid}/sold",
+                       headers={"X-Requested-With": "XMLHttpRequest"}, json={}).status_code == 200
+    set_bought_at(pid)
+    upload([bond_row(10)], report("2026-11-12", [deal("sell", 10, 99.1, OPENED, isin=BOND)]))
+    assert _measured_execution() == [("measured", 40.2)]
+
+
+def test_repeat_click_409_after_reconcile_preserves_confirmed_execution(client):
+    hdr = {"X-Requested-With": "XMLHttpRequest"}
+    (pid,) = db.save_bond_picks([pick_row()])
+    assert client.post(f"/api/bond-picks/{pid}/bought", headers=hdr, json={}).status_code == 200
+    set_bought_at(pid)
+    upload([bond_row(10)], report("2026-11-12", [deal("buy", 10, 99.1, OPENED, isin=BOND)]))
+    before_buy = get_pick(pid)
+    assert before_buy["details"]["basis"] == "confirmed" and before_buy["details"]["execution"]["price"] == 99.1
+    assert client.post(f"/api/bond-picks/{pid}/bought", headers=hdr, json={}).status_code == 409
+    assert get_pick(pid)["details"] == before_buy["details"] and get_pick(pid)["status"] == "bought"
+
+    db.save_portfolio([bond_row(20)])
+    (sid,) = db.save_bond_picks([pick_row("swap")])
+    assert client.post(f"/api/bond-picks/{sid}/sold", headers=hdr, json={}).status_code == 200
+    set_bought_at(sid)
+    upload([bond_row(10)], report("2026-11-12", [deal("sell", 10, 99.2, OPENED, isin=BOND)]))
+    before_sell = get_pick(sid)
+    assert before_sell["details"]["basis"] == "confirmed" and before_sell["details"]["execution"]["price"] == 99.2
+    assert client.post(f"/api/bond-picks/{sid}/sold", headers=hdr, json={}).status_code == 409
+    assert get_pick(sid)["details"] == before_sell["details"] and get_pick(sid)["status"] == "sold"

@@ -1088,3 +1088,197 @@ def test_shortlist_bound_preserves_risks_and_ignores_source_name():
     picked = wr._selected_lines([f"n{i}" for i in range(150)], lines, [])
     assert len(picked) == wr.MAX_SELECTED and picked[0] == lines[-2] and lines[-1] not in picked
     assert len(wr._summary_batches(picked)) == 4
+
+
+_RISK_POS = {"isin": "RU000A10RISK", "secid": "RISK1", "name": "РискЭмитент", "sec_type": "bond", "currency": "RUB", "quantity": 10}
+
+
+def _run_rating_review(monkeypatch, day, headline, summary, importance="важно", issuer="РискЭмитент", ticker="RISK1"):
+    import tg_notifier
+
+    sent: list[str] = []
+    monkeypatch.setattr(tg_notifier, "configured", lambda: True)
+    monkeypatch.setattr(tg_notifier, "send_telegram_text", lambda text, **k: sent.append(text) or True)
+    monkeypatch.setattr(llm_usage, "budget_exceeded", lambda: False)
+    news = [f"n1 | {day.isoformat()} | АКРА | {headline}", f"n2 | {day.isoformat()} | РБК | Рынок без событий по портфелю"]
+    fact = {"category": "рейтинг", "importance": importance, "issuer": issuer, "ticker": ticker, "summary": summary, "ids": ["n1"]}
+    monkeypatch.setattr(wr, "_load_news", lambda today, port: (news, "news_raw"))
+    monkeypatch.setattr(wr.agent_brain, "_call_llm_json_ex", lambda *a, **k: {"status": "ok", "model": "deepseek-flash", "data": {"facts": [fact], "dates": []}})
+    db.save_portfolio([_RISK_POS])
+    return wr.run(today=day), sent
+
+
+@pytest.mark.parametrize("kind,headline,summary,importance,issuer,ticker", [
+    ("quiet", "АКРА подтвердило рейтинг РискЭмитент на уровне A-(RU), прогноз стабильный", "Подтверждение рейтинга, прогноз стабильный", "важно", "РискЭмитент", "RISK1"),
+    ("quiet", "АКРА повысило рейтинг РискЭмитент до A(RU), прогноз стабильный", "Повышение рейтинга без ухудшения", "важно", "РискЭмитент", "RISK1"),
+    ("alert", "АКРА понизило рейтинг РискЭмитент до BB+(RU)", "Понижение рейтинга", "важно", "РискЭмитент", "RISK1"),
+    ("alert", "АКРА отозвало кредитный рейтинг РискЭмитент", "Отзыв рейтинга", "важно", "РискЭмитент", "RISK1"),
+    ("alert", "АКРА подтвердило рейтинг РискЭмитент на уровне BBB+(RU) и ухудшило прогноз до негативного", "Рейтинг без изменения, прогноз негативный", "заметно", "РискЭмитент", "RISK1"),
+    ("foreign", "АКРА понизило рейтинг ЧужойЭмитент до CCC(RU)", "Понижен рейтинг", "важно", "ЧужойЭмитент", "RISK1"),
+    ("contradict", "АКРА снизило рейтинг РискЭмитент до B+(RU)", "АКРА подтвердило рейтинг и повысило прогноз", "заметно", "РискЭмитент", "RISK1"),
+    ("doubt", "АКРА подтвердило рейтинг РискЭмитент на уровне BBB(RU), прогноз стабильный", "АКРА понизило рейтинг РискЭмитент", "важно", "РискЭмитент", "RISK1"),
+])
+def test_rating_original_drives_alert_quarantine_and_pending(monkeypatch, kind, headline, summary, importance, issuer, ticker):
+    import default_risk
+
+    day = date(2026, 12, 14)
+    res, sent = _run_rating_review(monkeypatch, day, headline, summary, importance, issuer, ticker)
+    alert = kind in ("alert", "contradict")
+    assert res["status"] == "ok" and res["tg_alerted"] is alert and bool(sent) is alert
+    if alert:
+        assert len(sent) == 1 and "РискЭмитент" in sent[0]
+    assert db.get_state(wr.TG_PENDING_KEY) is None
+    default_risk.invalidate_tainted_cache()
+    assert ("RISK1" in default_risk.tainted_issuers(day)["secids"]) is alert
+    lines = dossier.weekly_review_lines(_RISK_POS, day)
+    if kind == "doubt":
+        assert any("требует проверки" in line.lower() for line in lines)
+    if kind == "foreign":
+        assert lines and "не подтверждает" in lines[0] and "ЧужойЭмитент" not in lines[0]
+
+
+def test_stale_rating_review_stays_in_dossier_and_repeat_is_silent(monkeypatch):
+    import default_risk
+
+    day = date(2026, 11, 2)
+    res, sent = _run_rating_review(monkeypatch, day, "АКРА понизило рейтинг РискЭмитент до BB(RU)", "Понижение рейтинга")
+    assert res["tg_alerted"] is True and len(sent) == 1 and db.get_state(wr.TG_PENDING_KEY) is None
+    monkeypatch.setattr(wr.agent_brain, "_call_llm_json_ex", lambda *a, **k: (_ for _ in ()).throw(AssertionError("повтор")))
+    assert wr.run(today=day)["status"] == "already_done" and len(sent) == 1
+    later = date(2026, 11, 23)
+    default_risk.invalidate_tainted_cache()
+    assert "RISK1" in default_risk.tainted_issuers(day)["secids"]
+    assert "RISK1" not in default_risk.tainted_issuers(later)["secids"]
+    assert dossier.weekly_review_lines(_RISK_POS, later)
+    assert dossier.weekly_review_lines(_RISK_POS, day + timedelta(days=31)) == []
+
+
+@pytest.mark.parametrize("headline,expected", [
+    ("АКРА подтвердило рейтинг и отозвало его", "threat"),
+    ("Прогноз по рейтингу изменён с негативного на стабильный", "benign"),
+    ("Рейтинг не был понижен", "uncertain"),
+    ("Риска снижения рейтинга нет", "uncertain"),
+    ("Рейтинг подтверждён, прогноз изменён на негативный", "threat"),
+    ("АКРА подтвердило кредитный рейтинг ПАО «Газпром» на уровне ruAAA, прогноз развивающийся", "benign"),
+    ("АКРА изменило прогноз по рейтингу со стабильного на развивающийся", "threat"),
+    ("АКРА не стало понижать рейтинг компании", "uncertain"),
+    ("АКРА подтвердило рейтинг и не будет понижать его", "benign"),
+    ("АКРА вывело рейтинг компании из-под наблюдения", "benign"),
+])
+def test_rating_phrasing(headline, expected):
+    assert wr._classify_rating(headline) == expected
+
+
+def test_rating_subject_multi_isin_and_subsidiary_guards():
+    bond = {"isin": "RU000A105VG3", "secid": "RU000A105VG3", "name": "Газпром Капитал", "sec_type": "bond"}
+    gazp = {"isin": "RU0007661625", "secid": "GAZP", "name": "Газпром", "sec_type": "stock"}
+    sber = {"isin": "RU0009029540", "secid": "SBER", "name": "Сбербанк", "sec_type": "stock"}
+    assert wr._rating_subject("АКРА понизило рейтинг ПАО «Газпром», выпуски RU000A105VG3 и RU000A0JX0J2", [bond])
+    assert not wr._rating_subject("АКРА понизило рейтинг Газпром энергохолдинга", [gazp])
+    assert not wr._rating_subject("Понижен рейтинг ООО «Вектор»; бумаги SBER", [sber])
+    assert wr._rating_subject("АКРА понизило рейтинг SBER до AA(RU)", [sber])
+
+
+def test_pre_verification_rating_does_not_repeat_or_block(monkeypatch):
+    import default_risk
+
+    db.save_portfolio([_RISK_POS])
+    old = dict(category="рейтинг", ticker="RISK1", importance="важно", in_portfolio=True,
+               summary="Рейтинг подтверждён без изменений, прогноз стабильный.")
+    db.save_weekly_review(MONDAY.isoformat(), facts=[old])
+    db.set_state(wr.TG_PENDING_KEY, {"week": MONDAY.isoformat(), "risks": [old]})
+    monkeypatch.setattr(wr, "_send_critical_alert", lambda *a: pytest.fail("Ложное уведомление"))
+    assert not wr.run(TUESDAY)["tg_alerted"]
+    assert db.get_state(wr.TG_PENDING_KEY) is None
+    assert "RISK1" not in default_risk.tainted_issuers(TUESDAY)["secids"]
+
+
+@pytest.mark.parametrize("headline,sber_exp,gazp_exp", [
+    ("АКРА подтвердило рейтинг Сбербанка; понизило рейтинг Газпрома", "benign", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка, а рейтинг Газпрома понизило", "benign", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка и понизило рейтинг Газпрома", "benign", "threat"),
+    ("АКРА понизило рейтинг Газпрома; подтвердило рейтинг Сбербанка", "benign", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка; по Газпрому — рейтинг понижен", "benign", "threat"),
+    ("АКРА подтвердило рейтинг RU0009029540; понизило рейтинг RU0007661625", "benign", "threat"),
+    ("АКРА подтвердило рейтинг SBER, а рейтинг GAZP понизило", "benign", "threat"),
+    ("SBER — рейтинг подтверждён; GAZP — рейтинг понижен", "benign", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка; прогноз по рейтингу Газпрома негативный", "benign", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка, а рейтинг Газпрома понизило; прогноз негативный", "benign", "threat"),
+    ("Сбербанк и Газпром: АКРА подтвердило один рейтинг, а другой рейтинг понизило", "uncertain", "uncertain"),
+    ("АКРА понизило рейтинги Сбербанка и Газпрома", "threat", "threat"),
+])
+def test_verify_ratings_binds_action_and_issuer_per_clause(headline, sber_exp, gazp_exp):
+    import default_risk
+
+    sber = {"isin": "RU0009029540", "secid": "SBER", "name": "Сбербанк", "sec_type": "stock", "quantity": 10, "currency": "RUB"}
+    gazp = {"isin": "RU0007661625", "secid": "GAZP", "name": "Газпром", "sec_type": "stock", "quantity": 10, "currency": "RUB"}
+    portfolio = [sber, gazp]
+    db.save_portfolio(portfolio)
+    facts = [
+        {"category": "рейтинг", "importance": "важно", "issuer": "Сбербанк", "ticker": "SBER",
+         "summary": headline, "in_portfolio": True, "ids": ["n1"]},
+        {"category": "рейтинг", "importance": "заметно", "issuer": "Газпром", "ticker": "GAZP",
+         "summary": headline, "in_portfolio": True, "ids": ["n1"]},
+    ]
+    wr.verify_ratings(facts, [f"n1 | 2026-12-30 | АКРА | {headline}"], portfolio)
+    assert [f["rating_check"] for f in facts] == [sber_exp, gazp_exp]
+    assert [f["importance"] for f in facts] == [
+        "важно" if sber_exp == "threat" else "заметно",
+        "важно" if gazp_exp == "threat" else "заметно",
+    ]
+    db.save_weekly_review(MONDAY.isoformat(), facts=facts)
+    default_risk.invalidate_tainted_cache()
+    tainted = default_risk.tainted_issuers(MONDAY)["secids"]
+    assert ("SBER" in tainted) is (sber_exp == "threat")
+    assert ("GAZP" in tainted) is (gazp_exp == "threat")
+
+
+@pytest.mark.parametrize("headline,expected", [
+    ("АКРА подтвердило рейтинг Сбербанка, снизило прогноз прибыли на 2027 год", "benign"),
+    ("АКРА подтвердило рейтинг Сбербанка, ухудшило прогноз выручки на 2027 год", "benign"),
+    ("АКРА подтвердило рейтинг Сбербанка, снизило прогноз ВВП на 2027 год", "benign"),
+    ("АКРА подтвердило рейтинг Сбербанка; прогноз прибыли на 2027 год снижен", "benign"),
+    ("АКРА снизило прогноз прибыли Сбербанка на 2027 год", "uncertain"),
+    ("АКРА подтвердило рейтинг Сбербанка, снизило прогноз ВВП и ухудшило прогноз по рейтингу до негативного", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка, прогноз изменён на негативный", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка; прогноз негативный", "threat"),
+    ("АКРА подтвердило рейтинг Сбербанка; понизило рейтинг", "uncertain"),
+    ("АКРА подтвердило рейтинг Сбербанка; понизило рейтинг облигаций", "uncertain"),
+    ("АКРА подтвердило рейтинг Сбербанка и отозвало его", "threat"),
+    ("Подтверждён рейтинг Сбербанка, прогноз по рейтингу изменён со стабильного на негативный", "threat"),
+    ("Подтверждён рейтинг Сбербанка, прогноз по рейтингу изменён с негативного на стабильный", "benign"),
+])
+def test_verify_ratings_financial_forecast_and_outlook_distinction(headline, expected):
+    sber = {"isin": "RU0009029540", "secid": "SBER", "name": "Сбербанк", "sec_type": "stock"}
+    fact = {"category": "рейтинг", "importance": "важно", "issuer": "Сбербанк", "ticker": "SBER",
+            "summary": headline, "in_portfolio": True, "ids": ["n1"]}
+    wr.verify_ratings([fact], [f"n1 | 2026-12-30 | АКРА | {headline}"], [sber])
+    assert fact["rating_check"] == expected
+    assert fact["importance"] == ("важно" if expected == "threat" else "заметно")
+
+
+def test_verify_ratings_multi_isin_split_and_joint_downgrade():
+    sber = {"isin": "RU0009029540", "secid": "SBER", "name": "Сбербанк", "sec_type": "stock"}
+    bond1 = {"isin": "RU000A105VG3", "secid": "RU000A105VG3", "name": "Газпром Капитал", "sec_type": "bond"}
+    bond2 = {"isin": "RU000A0JX0J2", "secid": "RU000A0JX0J2", "name": "Газпром Капитал БО-02", "sec_type": "bond"}
+    portfolio = [sber, bond1, bond2]
+
+    split_line = "n1 | 2026-12-30 | АКРА | АКРА подтвердило рейтинг Сбербанка; понизило рейтинг выпуска RU000A105VG3"
+    split_facts = [
+        {"category": "рейтинг", "importance": "важно", "issuer": "Сбербанк", "ticker": "SBER",
+         "summary": "Подтверждение", "in_portfolio": True, "ids": ["n1"]},
+        {"category": "рейтинг", "importance": "заметно", "issuer": "Газпром Капитал", "ticker": "RU000A105VG3",
+         "summary": "Понижение", "in_portfolio": True, "ids": ["n1"]},
+    ]
+    wr.verify_ratings(split_facts, [split_line], portfolio)
+    assert [f["rating_check"] for f in split_facts] == ["benign", "threat"]
+
+    joint_line = "n2 | 2026-12-30 | АКРА | АКРА понизило рейтинг ПАО «Газпром», выпуски RU000A105VG3 и RU000A0JX0J2"
+    joint_facts = [
+        {"category": "рейтинг", "importance": "заметно", "issuer": "Газпром Капитал", "ticker": "RU000A105VG3",
+         "summary": "Понижение", "in_portfolio": True, "ids": ["n2"]},
+        {"category": "рейтинг", "importance": "заметно", "issuer": "Газпром Капитал БО-02", "ticker": "RU000A0JX0J2",
+         "summary": "Понижение", "in_portfolio": True, "ids": ["n2"]},
+    ]
+    wr.verify_ratings(joint_facts, [joint_line], portfolio)
+    assert [f["rating_check"] for f in joint_facts] == ["threat", "threat"]

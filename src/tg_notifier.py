@@ -397,7 +397,9 @@ def tg_allowed(idea: dict[str, Any]) -> bool:
     if db.archived_instrument(idea) or idea.get("signal_type") in SITE_ONLY_SIGNALS:
         return False
     if idea.get("signal_type") == "bond_offer":
-        from offers import LEGACY_CHOOSE, STAGE_DISPUTED, STAGE_PUT, STAGE_WAIT
+        from offers import LEGACY_CHOOSE, STAGE_DEADLINE, STAGE_DISPUTED, STAGE_PUT, STAGE_WAIT, deadline_alert_allowed
+        if idea.get("action") == STAGE_DEADLINE:
+            return deadline_alert_allowed(idea)
         if idea.get("action") in (STAGE_WAIT, LEGACY_CHOOSE, STAGE_DISPUTED):
             return False
         if idea.get("action") == STAGE_PUT:
