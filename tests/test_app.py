@@ -5418,8 +5418,10 @@ def test_unified_picker_showcase_and_lqdt_sell_invariant_dual_accounts(monkeypat
     db.save_portfolio([
             {"account_id": "BS1", "isin": "RU000A1014L8", "secid": "LQDT", "name": "ВИМ — Ликвидность",
              "sec_type": "stock", "quantity": 1000, "currency": "RUB", "report_price": 165.0, "value_rub": 165_000.0},
+            {"account_id": "BS1", "isin": "RU000A10GOLD", "secid": "TGLD", "name": "Т-Капитал Золото",
+             "sec_type": "stock", "quantity": 500, "currency": "RUB", "report_price": 100.0, "value_rub": 50_000.0},
             {"account_id": "BS1", "isin": "RU000CORP1", "secid": "CORP1", "name": "Корп 1",
-             "sec_type": "bond", "quantity": 775, "currency": "RUB", "report_price": 1000.0, "value_rub": 775_000.0},
+             "sec_type": "bond", "quantity": 725, "currency": "RUB", "report_price": 1000.0, "value_rub": 725_000.0},
         ], account_id="BS1")
     db.save_portfolio([
             {"account_id": "IIS1", "isin": "RU000A1014L8", "secid": "LQDT", "name": "ВИМ — Ликвидность",

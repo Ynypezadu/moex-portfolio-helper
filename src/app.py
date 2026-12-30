@@ -31,6 +31,9 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 load_dotenv()
 
+import agent_schedule
+import portfolio_watch
+import report_period
 import assumed
 import backtest
 import benefit_book
@@ -608,10 +611,10 @@ VTB_REMIND_STATE_KEY = "vtb_report_reminded_at"
 
 
 def _remind_stale_vtb_report(today: date | None = None) -> bool:
-    """Раз в будний день проверяет возраст отчёта ВТБ: если >=14 дн. и не напоминали >=14 дн., шлёт в Telegram."""
+    """В торговые дни проверяет возраст отчёта ВТБ: если >=14 дн. и не напоминали >=14 дн., шлёт в Telegram."""
     import calendar_utils as cu
     today = today or cu.today_msk()
-    if today.weekday() >= 5:
+    if not cu.is_trading_day(today):
         return False
     accounts = db.get_accounts()
     if any(a.get("account_type") == "iis3" for a in accounts):
@@ -694,6 +697,11 @@ def _refresh_trade_watch(problems: list[str]) -> None:
         except Exception as exc:  # noqa: BLE001
             print(db.scrub_secrets(f"[app] {label}: {exc}"))
             problems.append(label)
+    try:
+        if report_period.remind(calendar_utils.today_msk(), send_telegram_text):
+            return
+    except Exception as exc:
+        print(db.scrub_secrets(f"[app] report_period failed: {exc}"))
     try:
         _remind_stale_vtb_report()
     except Exception as exc:  # noqa: BLE001
@@ -1977,6 +1985,18 @@ def _logged(
     return job
 
 
+scheduler.add_job(
+    portfolio_watch.watch_prices,
+    trigger=CronTrigger(day_of_week="mon-fri", hour="12-20", minute="0,30", timezone="Asia/Yekaterinburg"),
+    id="portfolio_price_watch", replace_existing=True, coalesce=True, max_instances=1, misfire_grace_time=180,
+)
+scheduler.add_job(
+    portfolio_watch.observe,
+    trigger=CronTrigger(hour="20", minute="40", timezone="Asia/Yekaterinburg"),
+    id="portfolio_observe", replace_existing=True, coalesce=True, max_instances=1, misfire_grace_time=3600,
+)
+
+
 for _job in scheduler.get_jobs():
     scheduler.modify_job(_job.id, func=_logged(_job.id, _job.func))
 
@@ -2539,6 +2559,19 @@ def _plan_items(today: date | None = None, path: Path | None = None, months: int
             detail = "Сверьте налоговый отчёт ВТБ и цены покупки на БС. Если есть подходящие бумаги, агент оценит экономию с учётом комиссий."
         elif what.startswith("уточнить комиссии"):
             detail = "Сравните фактическое списание за сделку с тарифом. Резерв автоматически не меняется."
+        elif what.startswith("проверка совпадений признаков риска"):
+            detail = ("Сравните, как часто за 30 дней биржа отмечала дефолт или техдефолт "
+                      "после одного признака и после совпадения нескольких. На советы проверка не влияет.")
+            if today >= d:
+                try:
+                    groups = portfolio_watch.review(today)["by_kind"]
+                    for group, label in (("convergence", "Совпадения"), ("single", "Один признак")):
+                        stats = groups[group]
+                        done = stats["event"] + stats["no_event"]
+                        detail += (f" {label} — {stats['event']} из {done} с известным итогом, "
+                                   f"без данных {stats['unknown']}, ждём {stats['pending']}.")
+                except Exception:
+                    detail += " Итоги пока недоступны."
         elif what.startswith("проверка целей портфеля"):
             detail = "Сравните фактические доли с целевыми и сделки с фондом LQDT. Решите, какие правила сохранить."
         elif who == "ИИС-3":
@@ -2766,20 +2799,22 @@ def _bond_sells(portfolio: list[dict[str, Any]], swap_view: dict[str, Any] | Non
             continue
         rate = (ratings.get(p.get("isin")) or {}).get("rating") or raw.get("rating")
         sign = sw.get("sign") or raw.get("sign") or (raw.get("details") or {}).get("sign")
+        is_partial_rem = bool(sw.get("partial_remainder"))
         items.append({
-            "id": sw["id"],
+            "id": None if is_partial_rem else sw["id"],
             "account_id": acc_id,
             "account_type": acc_type,
             "account_label": acc_label,
             "urgent": bool(sign in fixed_signs),
+            **({"kind": "partial_protective_remainder"} if is_partial_rem else {}),
             "order": sw.get("order", 999),
             "isin": p.get("isin") or raw.get("isin") or isin,
             "name": p.get("name") or raw.get("name") or isin,
             "reason": sw.get("reason") or "",
             "quantity": sw.get("quantity") if sw.get("quantity") is not None else raw.get("quantity"),
             "price_limit": sw.get("price_limit") if sw.get("price_limit") is not None else raw.get("price_limit"),
-            "replacement": sw.get("replacement"),
-            "keep_days": sw.get("keep_days"),
+            "replacement": None if is_partial_rem else sw.get("replacement"),
+            "keep_days": None if is_partial_rem else sw.get("keep_days"),
             "cost_rub": raw.get("cost_rub"),
             "yield_pct": raw.get("yield_pct"),
             "rating": rate,
@@ -3088,7 +3123,7 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
     target_cash = None if cash_unknown else max(0.0, cash)
     target_shorts = None if any((p.get("value_rub") or 0) <= 0 for p in short_info["positions"]) else short_info["value_rub"]
     purchase_blocked = bond_swap.site_purchase_blocker(pick_today)
-    swap_view = bond_swap.site_view(blocked=purchase_blocked)
+    swap_view = bond_swap.reconcile_site_view(bond_swap.site_view(blocked=purchase_blocked), portfolio)
     marks = _bond_marks(portfolio, bond_ratings, swap_view, cards=bond_cards)
     ldv_marks_for_sells = {
         isin_k: row["ldv"]
@@ -3278,7 +3313,7 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
         return issuer_blocked(row, **kwargs) or guard.blocked(row)
 
     if swap_view:
-        swap_view = bond_swap.site_view(blocked=purchase_blocked)
+        swap_view = bond_swap.reconcile_site_view(bond_swap.site_view(blocked=purchase_blocked), portfolio)
         marks = _bond_marks(portfolio, bond_ratings, swap_view, cards=bond_cards)
         # Условная замена могла исчезнуть вместе с заблокированной парой.
         updated = sale_guard()
@@ -3320,16 +3355,48 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
         if len(filtered) != len(bond_pick_view.get("rows", [])):
             bond_pick_view = dict(bond_pick_view, rows=filtered, funding_note=None, note=None)
 
+    def _finite(val: Any) -> float | None:
+        if isinstance(val, bool):
+            return None
+        x = _clean_float(val)
+        return x if x is not None and math.isfinite(x) else None
+
+    def _tb_cost(rows) -> float | None:
+        total = 0.0
+        for tb in rows:
+            if str(tb.get("secid") or "").upper() in target_portfolio.MONEY_FUNDS:
+                continue
+            raw_need = tb.get("need_rub")
+            if raw_need is None or raw_need == "":
+                continue
+            need = _finite(raw_need)
+            if need is None or need < 0:
+                return None
+            total += need
+        return total
+
     def _pick_account(row):
         return row.get("account_id") or (row.get("details") or {}).get("account_id")
 
     def _pick_cost(rows):
-        total = 0.0
+        total, seen = 0.0, set()
         for row in rows:
             if _actionable_pick(row):
-                cost = _positive(row.get("cost_rub"))
-                if cost is None:
+                raw_cost, raw_qty = row.get("cost_rub"), row.get("quantity")
+                raw_lot = (row.get("details") or {}).get("lot_size")
+                if isinstance(raw_cost, bool) or isinstance(raw_qty, bool) or isinstance(raw_lot, bool):
                     return None
+                cost, qty = _positive(raw_cost), _positive(raw_qty)
+                lot_f = 1.0 if raw_lot is None else _finite(raw_lot)
+                code = str(row.get("isin") or row.get("secid") or "").upper()
+                key = (_pick_account(row), code)
+                if (
+                    cost is None or qty is None or qty != int(qty)
+                    or lot_f is None or lot_f < 1 or lot_f != int(lot_f) or int(qty) % int(lot_f)
+                    or key in seen
+                ):
+                    return None
+                seen.add(key)
                 total += cost
         return total
 
@@ -3344,6 +3411,9 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             ])
 
     budget_calc = None
+    single_rebal = None
+    single_lqdt_cash = target_cash
+    single_lqdt_shorts = target_shorts
     planned_buys_by_acc: dict[str, float] | None = None
     planned_buy_total: float | None = None
     if has_iis3 and accounts_info and not valuation_incomplete:
@@ -3360,7 +3430,7 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             budget_calc = {"accounts": {}}
             unknown_budgets.update(a["account_id"] for a in accounts)
         bud_accounts = budget_calc.get("accounts") or {}
-        fee_pct = float(budget_calc.get("lqdt_fee_pct") or 0.0)
+        fee_pct = _finite(budget_calc.get("lqdt_fee_pct") or 0.0) or 0.0
         dual_list = (bond_pick_view or {}).get("dual_summary") or []
         dual_by_acc = {d["account_id"]: d for d in dual_list if isinstance(d, dict) and d.get("account_id")}
         all_bond_rows = (bond_pick_view or {}).get("rows") or []
@@ -3382,9 +3452,10 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             ]
             d_entry = dual_by_acc.get(aid) or {}
             b_entry = bud_accounts.get(aid) or {}
-            live_avail = b_entry.get("total_avail_rub")
-            live_avail = _clean_float(live_avail)
-            unknown = aid in unknown_budgets or live_avail is None or not math.isfinite(live_avail)
+            if b_entry.get("tax_unknown"):
+                unknown_budgets.add(aid)
+            live_avail = _finite(b_entry.get("total_avail_rub"))
+            unknown = aid in unknown_budgets or live_avail is None or live_avail < 0
             avail_rub = 0.0 if unknown else float(live_avail)
             warning = "Не удалось проверить доступную сумму." if unknown else None
             # В декабрьскую копилку ИИС-3 на БС витрина не нужна.
@@ -3406,8 +3477,8 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
                 b_rows = [r for r in b_rows if not _actionable_pick(r)]
             if avail_rub < 1_000.0:
                 reserve_need = (
-                    float((b_entry or {}).get("reserve_need_from_cash_rub") or 0.0)
-                    + float((b_entry or {}).get("piggybank_need_rub") or 0.0)
+                    (_finite((b_entry or {}).get("reserve_need_from_cash_rub") or 0.0) or 0.0)
+                    + (_finite((b_entry or {}).get("piggybank_need_rub") or 0.0) or 0.0)
                 )
                 if reserve_need >= target_portfolio.INDEX_FUND_MIN_RUB:
                     tb_rows = [
@@ -3421,14 +3492,19 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
                 unknown = True
                 warning = "Не удалось проверить стоимость подбора."
                 bond_buy_sum = 0.0
-            tb_buy_sum = sum(
-                float(tb.get("need_rub") or 0.0) for tb in tb_rows
-                if str(tb.get("secid") or "").upper() not in target_portfolio.MONEY_FUNDS
-            )
+            tb_buy_sum = _tb_cost(tb_rows)
+            if tb_buy_sum is None:
+                unknown = True
+                warning = "Не удалось проверить стоимость подбора."
+                tb_buy_sum = 0.0
             planned_total_a = round(bond_buy_sum + tb_buy_sum, 2)
             # «До цели» — ориентир, на него можно направить только остаток бюджета.
             planned_total_a = min(planned_total_a, round(avail_rub, 2))
-            if unknown or bond_buy_sum > round(avail_rub, 2):
+            over_budget = (
+                bond_buy_sum > round(avail_rub, 2)
+                or (bond_buy_sum > 0 and round(bond_buy_sum + tb_buy_sum, 2) > round(avail_rub, 2))
+            )
+            if unknown or over_budget:
                 warning = warning or "На весь подбор уже не хватает денег."
                 b_rows = [r for r in b_rows if not _actionable_pick(r)]
                 tb_rows = [] if unknown else [t for t in tb_rows if str(t.get("secid") or "").upper() in target_portfolio.MONEY_FUNDS]
@@ -3468,10 +3544,11 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             budget_warning = "Не удалось проверить стоимость подбора."
             unknown_budgets.add(broker_acc_id)
             bond_buy_sum = 0.0
-        tb_buy_sum = sum(
-            float(tb.get("need_rub") or 0.0) for tb in target_buys
-            if str(tb.get("secid") or "").upper() not in target_portfolio.MONEY_FUNDS
-        )
+        tb_buy_sum = _tb_cost(target_buys)
+        if tb_buy_sum is None:
+            budget_warning = "Не удалось проверить стоимость подбора."
+            unknown_budgets.add(broker_acc_id)
+            tb_buy_sum = 0.0
         planned_buy_total = round(bond_buy_sum + tb_buy_sum, 2)
         needs_money_check = bool(bond_buy_sum or target_buys)
         money_account = broker_acc
@@ -3495,16 +3572,24 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
                         money_account, inp["flows"], today, purchases_rub=inp["purchases_rub"],
                         shorts_value_rub=inp["shorts_value_rub"], excluded_isins=inp["excluded"],
                     )["free_rub"]
-                    available = target_portfolio.rebalance_budget(
-                        portfolio, [_site_position_value(p) for p in portfolio], free + inp["shorts_value_rub"],
-                        inp["shorts_value_rub"], regime=target_portfolio._current_regime(),
+                    single_lqdt_cash = free + inp["shorts_value_rub"]
+                    single_lqdt_shorts = inp["shorts_value_rub"]
+                    single_rebal = target_portfolio.rebalance_budget(
+                        portfolio, [_site_position_value(p) for p in portfolio], single_lqdt_cash,
+                        single_lqdt_shorts, regime=target_portfolio._current_regime(),
                         report_age_days=report_age_days, today=today, reversal_watch=market_regime.is_reversal_watch(),
-                    )["total_avail_rub"]
-                    if not math.isfinite(available):
+                    )
+                    if single_rebal.get("tax_unknown"):
+                        raise ValueError("Неизвестен налог")
+                    available = _finite(single_rebal.get("total_avail_rub"))
+                    if available is None or available < 0:
                         raise ValueError("Некорректный бюджет")
                     planned_buy_total = min(planned_buy_total, round(available, 2))
                     min_free_single = bond_picker.IIS_MIN_BUY_RUB if (broker_acc or {}).get("account_type") == "iis3" else bond_picker.MIN_FREE_RUB
-                    if bond_buy_sum > round(available, 2):
+                    if (
+                        bond_buy_sum > round(available, 2)
+                        or (bond_buy_sum > 0 and round(bond_buy_sum + tb_buy_sum, 2) > round(available, 2))
+                    ):
                         budget_warning = "На весь подбор уже не хватает денег."
                     elif bond_buy_sum and available < min_free_single:
                         budget_warning = "Свободных денег недостаточно для подбора."
@@ -3538,12 +3623,20 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             lqdt_extra["budgets_override"] = budget_calc
     elif planned_buy_total is not None:
         lqdt_extra["planned_buy_total_rub"] = planned_buy_total
+    skip_lqdt = bool(valuation_incomplete or unsupported_accounts)
+    if not skip_lqdt:
+        if planned_buys_by_acc is not None:
+            skip_lqdt = not any(v > 0 for v in planned_buys_by_acc.values())
+        else:
+            skip_lqdt = bool(unknown_budgets)
+    lqdt_cash_arg = single_lqdt_cash if (not has_iis3 and single_rebal is not None) else target_cash
+    lqdt_shorts_arg = single_lqdt_shorts if (not has_iis3 and single_rebal is not None) else target_shorts
     try:
-        lqdt_sells = [] if valuation_incomplete or unsupported_accounts or unknown_budgets else target_portfolio.site_excess_lqdt_sells(
+        lqdt_sells = [] if skip_lqdt else target_portfolio.site_excess_lqdt_sells(
             portfolio,
             _site_position_value,
-            target_cash,
-            short_value_rub=target_shorts,
+            lqdt_cash_arg,
+            short_value_rub=lqdt_shorts_arg,
             report_age_days=effective_age_days,
             cards=bond_cards,
             key_rate=site_key_rate,
@@ -3553,6 +3646,89 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
         print(f"[app] lqdt_sells: {type(exc).__name__}")
         lqdt_sells = []
         budget_warning = budget_warning or "Не удалось проверить план продаж."
+    if lqdt_sells and unknown_budgets:
+        lqdt_sells = [s for s in lqdt_sells if (s.get("account_id") or broker_acc_id) not in unknown_budgets]
+
+    def _funding_shortfall(planned, cash, forced, fee, sells):
+        """Сопоставляем покупки с фактической продажей LQDT на том же счёте после комиссии."""
+        threshold = target_portfolio.INDEX_FUND_MIN_SELL_RUB
+        if planned < threshold:
+            return False
+        cash, forced, fee = (_finite(v if v is not None else 0.0) for v in (cash, forced, fee))
+        amounts = [_finite(row.get("value_rub")) for row in sells]
+        if (cash is None or forced is None or fee is None or not 0 <= fee < 100
+                or any(v is None or v < 0 for v in amounts)):
+            return True
+        proceeds = sum(amounts) * (1.0 - fee / 100.0)
+        return planned - cash - forced - proceeds >= threshold
+
+    if has_iis3 and buy_groups and budget_calc:
+        bud_acc = budget_calc.get("accounts") or {}
+        for grp in buy_groups:
+            aid = grp["account_id"]
+            b_entry = bud_acc.get(aid) or {}
+            acc_sells = [s for s in lqdt_sells if (s.get("account_id") or broker_acc_id) == aid]
+            if _funding_shortfall((planned_buys_by_acc or {}).get(aid, 0.0), b_entry.get("cash_avail_rub"),
+                                  b_entry.get("forced_sell_net_rub"), budget_calc.get("lqdt_fee_pct"), acc_sells):
+                grp["budget_warning"] = grp["budget_warning"] or "Продажа LQDT не покрывает план покупок."
+                grp["bond_rows"] = [r for r in grp["bond_rows"] if not _actionable_pick(r)]
+                grp["target_buys"] = [
+                    t for t in grp["target_buys"]
+                    if str(t.get("secid") or "").upper() in target_portfolio.MONEY_FUNDS
+                ]
+                grp["funding_note"] = None
+                planned_buys_by_acc[aid] = 0.0
+                lqdt_sells = [s for s in lqdt_sells if (s.get("account_id") or broker_acc_id) != aid]
+    elif not has_iis3 and single_rebal and planned_buy_total and not budget_warning:
+        if _funding_shortfall(planned_buy_total, single_rebal.get("cash_avail_rub"), 0.0,
+                              single_rebal.get("lqdt_fee_pct"), lqdt_sells):
+            budget_warning = "Продажа LQDT не покрывает план покупок."
+            if bond_pick_view:
+                bond_pick_view = dict(bond_pick_view, funding_note=None, note=None, rows=[
+                    r for r in bond_pick_view.get("rows", []) if not _actionable_pick(r)
+                ])
+            target_buys = [
+                tb for tb in target_buys
+                if str(tb.get("secid") or "").upper() in target_portfolio.MONEY_FUNDS
+            ]
+            planned_buy_total = 0.0
+            lqdt_sells = []
+    if bond_pick_view and bond_pick_view.get("sources"):
+        if has_iis3 and buy_groups:
+            live_buy_keys = {
+                (str(grp["account_id"]), str(r.get("isin") or "").strip().upper())
+                for grp in buy_groups
+                for r in grp.get("bond_rows") or []
+                if _actionable_pick(r) and r.get("isin")
+            }
+            kept_sources = []
+            for src in bond_pick_view["sources"]:
+                if not live_buy_keys:
+                    continue
+                det = src.get("details") or {}
+                s_acc = str(src.get("account_id") or det.get("account_id") or broker_acc_id)
+                p_isin = str((det.get("pair") or {}).get("isin") or "").strip().upper()
+                if p_isin:
+                    if (s_acc, p_isin) in live_buy_keys:
+                        kept_sources.append(src)
+                elif any(acc == s_acc for acc, _ in live_buy_keys):
+                    kept_sources.append(src)
+            bond_pick_view = dict(bond_pick_view, sources=kept_sources)
+        else:
+            live_buy_isins = {
+                str(r.get("isin") or "").strip().upper()
+                for r in bond_pick_view.get("rows") or []
+                if _actionable_pick(r) and r.get("isin")
+            }
+            if not live_buy_isins:
+                bond_pick_view = dict(bond_pick_view, sources=[])
+            else:
+                kept_sources = [
+                    src for src in bond_pick_view["sources"]
+                    if not (p_isin := str(((src.get("details") or {}).get("pair") or {}).get("isin") or "").strip().upper())
+                    or p_isin in live_buy_isins
+                ]
+                bond_pick_view = dict(bond_pick_view, sources=kept_sources)
     sell_items = _bond_sells(
         portfolio,
         swap_view,
@@ -3759,6 +3935,7 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             "benefit": benefit_book.site_view(),
             "project_journal": _project_journal(),
             "project_plan": _plan_items(),
+            "agent_schedule": agent_schedule.build_schedule(scheduler, has_iis3=has_iis3),
             "ratings": bond_ratings,
             "rating_scale": ratings.SCALE,
             "tg_configured": tg_configured(),
@@ -4589,6 +4766,10 @@ def get_dossier(request: Request, isin: str = "", secid: str = ""):
         item = {"isin": q_isin or None, "secid": q_secid or q_isin, "sec_type": "bond" if is_bond else "stock"}
     else:
         item = dict(item)
+        # Карточка одна на выпуск. Если он есть на двух счетах, считаем эффект по общему остатку.
+        if item.get("isin") and item.get("sec_type") in ("bond", "eurobond"):
+            item["quantity"] = sum(float(p.get("quantity") or 0) for p in portfolio
+                                   if p.get("isin") == item["isin"] and (p.get("quantity") or 0) > 0)
         if not item.get("emitter_id"):
             emitter_ids = db.get_emitter_ids()
             eid = emitter_ids.get(str(item.get("secid") or "").upper()) or emitter_ids.get(str(item.get("isin") or "").upper())
@@ -5038,6 +5219,15 @@ def bond_pick_cancel(request: Request, pick_id: int):
             undo = json.loads(details["undo"]) if isinstance(details.get("undo"), str) else details.get("undo")
             if not undo or (undo.get("row") or {}).get("account_id") in (None, pick.get("account_id")):
                 portfolio_changed = db.unsell_portfolio_bond(undo)
+            if isinstance(undo, dict):
+                for undo_k, det_k in (
+                    ("orig_pair", "pair"),
+                    ("orig_gain_pp", "gain_pp"),
+                    ("orig_net_benefit_rub", "net_benefit_rub"),
+                    ("orig_line", "line"),
+                ):
+                    if undo_k in undo:
+                        db.set_bond_pick_detail(pick_id, det_k, undo[undo_k])
             already_in_report = bool(undo and not portfolio_changed)
         elif pick["status"] == "kept":
             db.unkeep_swap_bond(pick["isin"] or "", account_id=pick.get("account_id"))
@@ -5057,7 +5247,7 @@ def bond_pick_cancel(request: Request, pick_id: int):
                     raise HTTPException(409, "Остаток изменился. Отмена не выполнена, проверьте портфель.")
         else:
             db.unmute_bond(pick["isin"] or "", account_id=pick.get("account_id"))
-        for key in ("basis", "price_src", "checked_report", "execution", "added_stamp", "added_generation", "added_account", "undo"):
+        for key in ("basis", "price_src", "checked_report", "execution", "added_stamp", "added_generation", "added_account", "undo", "partial_sale", "remaining_qty"):
             db.set_bond_pick_detail(pick_id, key, None)
         pit_kwargs = {
             "subject_isin": pick.get("isin"),
@@ -5147,18 +5337,30 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
     if auth_resp:
         return auth_resp
     with bond_picker.REPORT_SNAPSHOT_LOCK, db.atomic():
+        if _is_recalc_active():
+            raise HTTPException(status_code=409, detail="Идёт пересчёт портфеля и подбора — дождитесь завершения.")
         pick = _bond_pick_or_404(pick_id, ("swap",))
-        typed = payload.get("quantity") not in (None, "")
-        qty = _positive(payload.get("quantity")) if typed else pick.get("quantity")
+        raw_qty = payload.get("quantity")
+        if isinstance(raw_qty, bool):
+            raise HTTPException(status_code=400, detail="Сколько штук продали — целое число")
+        typed = raw_qty not in (None, "")
+        raw_planned = pick.get("quantity")
+        planned_qty = None if isinstance(raw_planned, bool) else _positive(raw_planned)
+        qty = _positive(raw_qty) if typed else planned_qty
         if qty is None or not math.isfinite(qty) or qty <= 0 or qty != int(qty):
             raise HTTPException(status_code=400, detail="Сколько штук продали — целое число")
         reported_price = _user_price(payload.get("price"))
         price = reported_price or pick["price_limit"]
         if price is None or not 20 <= price <= 200:
             raise HTTPException(status_code=400, detail="Цена облигации — в процентах от номинала, например 98,5")
-        saved_gen = _swap_saved_generation(pick, _swap_pick_details(pick))
+        details = _swap_pick_details(pick)
+        sign = details.get("sign")
+        view_state = db.get_state(bond_swap.STATE_VIEW) or {}
+        if "run_id" in view_state and pick.get("run_id") != view_state.get("run_id"):
+            raise HTTPException(status_code=409, detail="Замена обновилась — обновите страницу перед отметкой продажи")
+        account_id = pick.get("account_id") or db.get_primary_broker_account_id()
+        saved_gen = _swap_saved_generation(pick, details)
         if saved_gen is not None:
-            account_id = pick.get("account_id") or db.get_primary_broker_account_id()
             if saved_gen != int(db.get_account_portfolio_generation(account_id)):
                 raise HTTPException(
                     status_code=409,
@@ -5166,14 +5368,62 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
                 )
         if pick.get("status") != "shown":
             raise HTTPException(status_code=409, detail="Уже отмечено — сначала «Отменить»")
+        held_now = sum(
+            q for p in db.get_portfolio(account_id=account_id)
+            if (p.get("isin") or "").upper() == (pick.get("isin") or "").upper()
+            and not isinstance(p.get("quantity"), bool)
+            and (q := _positive(p.get("quantity"))) is not None
+        )
+        if not typed and sign in ("А",) + bond_swap.FIXED and held_now >= 1.0 - 1e-9:
+            eff_qty = qty
+            raw_held = details.get("held_qty")
+            held_orig = None if isinstance(raw_held, bool) else _positive(raw_held)
+            if sign == "А" and held_orig is not None and held_now < held_orig - 1e-9:
+                need_left = qty - max(0.0, held_orig - held_now)
+                eff_qty = min(math.floor(need_left + 1e-9), math.floor(held_now + 1e-9))
+            elif held_now < qty - 1e-9:
+                eff_qty = math.floor(held_now + 1e-9)
+            if eff_qty < 1:
+                raise HTTPException(status_code=409, detail="В портфеле этого счёта недостаточно бумаг для продажи")
+            qty = float(eff_qty)
         for key, value in (("basis", "manual" if typed else "assumed"),
                            ("checked_report", None), ("execution", None)):
             db.set_bond_pick_detail(pick_id, key, value)
         if not db.set_bond_pick_status(pick_id, "sold", qty, price, expect=("shown",)):
             raise HTTPException(status_code=409, detail="Уже отмечено — сначала «Отменить»")
+        partial_sale = bool(planned_qty is not None and qty < planned_qty - 1e-9)
+        orig_pair = details.get("pair")
         undo = db.sell_portfolio_bond(pick["isin"] or "", qty, account_id=pick.get("account_id"))
         if undo is None:
             raise HTTPException(status_code=409, detail="В портфеле этого счёта недостаточно бумаг для продажи")
+        remaining_qty = 0
+        if partial_sale:
+            if orig_pair is not None:
+                undo["orig_pair"] = orig_pair
+                db.set_bond_pick_detail(pick_id, "pair", None)
+            if details.get("gain_pp") is not None:
+                undo["orig_gain_pp"] = details["gain_pp"]
+                db.set_bond_pick_detail(pick_id, "gain_pp", None)
+            if details.get("net_benefit_rub") is not None:
+                undo["orig_net_benefit_rub"] = details["net_benefit_rub"]
+                db.set_bond_pick_detail(pick_id, "net_benefit_rub", None)
+            if details.get("line"):
+                stripped = bond_swap._strip_pair_line(details["line"])
+                if stripped != details["line"]:
+                    undo["orig_line"] = details["line"]
+                    db.set_bond_pick_detail(pick_id, "line", stripped)
+            db.set_bond_pick_detail(pick_id, "partial_sale", True)
+            if sign in ("А",) + bond_swap.FIXED and planned_qty is not None:
+                held_after = max(0.0, held_now - qty)
+                raw_held = details.get("held_qty")
+                held_orig = None if isinstance(raw_held, bool) else _positive(raw_held)
+                if sign == "А" and held_orig is not None:
+                    need_left = planned_qty - max(0.0, held_orig - held_after)
+                else:
+                    need_left = planned_qty - qty
+                remaining_qty = max(0, min(math.floor(need_left + 1e-9), math.floor(held_after + 1e-9)))
+                if remaining_qty >= 1:
+                    db.set_bond_pick_detail(pick_id, "remaining_qty", remaining_qty)
         db.set_bond_pick_detail(pick_id, "undo", json.dumps(undo, ensure_ascii=False))
         pit_kwargs = {
             "subject_isin": pick.get("isin"),
@@ -5185,14 +5435,22 @@ def bond_swap_sold(request: Request, pick_id: int, payload: dict[str, Any] = Bod
             "exec_price": reported_price,
             "exec_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "quantity": qty,
-            "details": {"pick_id": pick_id, "manual_input": typed, "account_id": pick.get("account_id")},
+            "details": {"pick_id": pick_id, "manual_input": typed, "account_id": pick.get("account_id"),
+                        "partial_sale": partial_sale,
+                        **({"remaining_qty": remaining_qty} if remaining_qty >= 1 else {})},
         }
         pit_store.enqueue_decision_outbox("bond_swap_sold", pick_id, pit_kwargs)
     try:
         pit_store.replay_decision_outbox("bond_swap_sold", pick_id)
     except Exception as exc:  # noqa: BLE001
         print(f"[pit_store] bond_swap_sold skipped: {exc}")
-    return {"ok": True}
+    extra: dict[str, Any] = {}
+    if partial_sale:
+        extra["partial_sale"] = True
+        extra["pair_cleared"] = bool(orig_pair)
+        if remaining_qty >= 1:
+            extra["remaining_qty"] = remaining_qty
+    return {"ok": True, **extra}
 
 
 @app.post("/api/bond-picks/{pick_id}/keep")

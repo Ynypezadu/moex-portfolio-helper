@@ -279,10 +279,12 @@ def _get(client: httpx.Client, url: str) -> str:
 
 
 def save(items: list[dict[str, Any]], by_inn: dict[str, str], held: set[str],
-         path: Path | str | None = None, *, bonds: set[str] | None = None) -> list[dict[str, Any]]:
+         path: Path | str | None = None, *, bonds: set[str] | None = None,
+         observed_at: datetime | None = None) -> list[dict[str, Any]]:
     """Пишет новые сообщения как есть. Возвращает только новые."""
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    min_published = (datetime.now(timezone.utc) - timedelta(days=DISCLOSURE_TTL_DAYS)).isoformat(timespec="seconds")
+    observed_at = observed_at or datetime.now(timezone.utc)
+    now = observed_at.isoformat(timespec="seconds")
+    min_published = (observed_at - timedelta(days=DISCLOSURE_TTL_DAYS)).isoformat(timespec="seconds")
     new = []
     with closing(_conn(path)) as c, c:
         for it in items:
@@ -300,24 +302,45 @@ def save(items: list[dict[str, Any]], by_inn: dict[str, str], held: set[str],
                 # Сообщение уже сохранено, когда ИНН эмитента ещё не был известен (interest=0). Теперь знаем —
                 # поднимаем метку, иначе срочное раскрытие по новой бумаге не уйдёт ни в Telegram, ни в обзор.
                 changed = c.execute(
-                    "UPDATE disclosures SET secid = COALESCE(secid, ?), interest = 1,"
+                    "UPDATE disclosures SET secid = CASE WHEN holding = 0 AND ? = 1 THEN ? ELSE COALESCE(secid, ?) END, interest = 1,"
                     " holding = CASE WHEN ? = 1 THEN 1 ELSE holding END"
                     " WHERE msg_id = ? AND (interest = 0 OR secid IS NULL OR holding = 0)",
-                    (sec, int((it["inn"] or "") in held), it["msg_id"]),
+                    (int(it["inn"] in held), sec, sec, int(it["inn"] in held), it["msg_id"]),
                 )
                 if changed.rowcount and it["inn"] in held:
                     cached = c.execute("SELECT body_gz FROM disclosures WHERE msg_id=? AND tg_sent=0",
                                        (it["msg_id"],)).fetchone()
                     if cached and cached[0]:
-                        try:
-                            body = gzip.decompress(cached[0]).decode()
-                        except (OSError, EOFError, UnicodeError):
+                        from offer_evidence import local_body
+                        body = local_body(cached[0])
+                        if not body:
                             continue
                         kind = tg_kind(it["title"], body, it["inn"] in (bonds or set()))
                         c.execute("UPDATE disclosures SET tg_kind=? WHERE msg_id=?", (kind, it["msg_id"]))
         # Тексты раскрытий АЗИПИ (body_gz) для бумаг портфеля/интереса весят ~3,3 МБ/мес и содержат цифры оферт и исков,
         # поэтому не обнуляются по TTL (в отличие от RSS news_raw.description_gz).
     return new
+
+
+def relink_recent(by_inn: dict[str, str], held: set[str], path: Path | str | None = None,
+                  *, hours: int = FRESH_HOURS, now: datetime | None = None, bonds: set[str] | None = None) -> int:
+    """Если ИНН стал известен позже, найти пропущенные страницы в локальной ленте за 48 часов."""
+    inns = [inn for inn in by_inn if str(inn).isdigit() and len(str(inn)) in (10, 12)]
+    if not inns:
+        return 0
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    since = (now - timedelta(hours=hours)).isoformat()
+    with closing(_conn(path)) as c:
+        marks = ",".join("?" for _ in inns)
+        rows = [dict(r) for r in c.execute(
+            "SELECT msg_id, published, org, inn, title, event_date, url, secid, interest, holding "
+            f"FROM disclosures WHERE inn IN ({marks}) AND first_seen_at>=? AND published BETWEEN ? AND ? "
+            "AND (interest=0 OR secid IS NULL OR holding=0)", (*inns, since, since, now.isoformat()))
+            if not r["interest"] or r["secid"] is None or r["inn"] in held]
+    if rows:
+        # Используем тот же путь, что при повторном получении страницы, включая дедуп срочных сообщений.
+        save(rows, by_inn, held, path, bonds=bonds, observed_at=now)
+    return len(rows)
 
 
 def _guard(kind: str, why: str = "") -> None:
@@ -378,6 +401,7 @@ def poll(client: httpx.Client | None = None, path: Path | str | None = None,
             with closing(_conn(path)) as c, c:
                 c.execute("DELETE FROM disclosure_scan_pending WHERE day = ?", (day,))
             time.sleep(PAUSE)
+        relink_recent(by_inn, held, path, now=now, bonds=bonds)
         fill_bodies(client, path, bonds)
         if date_marks and not parsed:
             # 200 OK, даты сообщений на странице есть, а разобрать не удалось ни одного: сменилась вёрстка.

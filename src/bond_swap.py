@@ -999,6 +999,8 @@ def user_reason(v: dict[str, Any]) -> str:
 def _replacement_text(pk: dict[str, Any]) -> str:
     if pk.get("no") is not None:
         return f"№{pk['no']}"
+    if not pk.get("quantity"):
+        return f"«{pk['name']}» на сумму продажи (не дороже {_price(pk['price_limit'])}%)"
     return f"«{pk['name']}», {pk['quantity']} шт. не дороже {_price(pk['price_limit'])}%"
 
 
@@ -1448,6 +1450,7 @@ def run(*, dry: bool = False, now: datetime | None = None, value_fn: Callable[[d
     liquidity = (liquidity_fn or default_liquidity(today)) if two_sided_market else lambda *_: None
     pair_conflict = bp.purchase_blocker(today, [], tainted={}, issuer_data=issuer_data)
     acc_groups: dict[str, list[dict[str, Any]]] = {}
+    picks_by_acc: dict[str, list[dict[str, Any]]] = {}
     for p in ctx["port"]:
         acc_key = p.get("account_id") or db.DEFAULT_ACCOUNT_ID
         acc_groups.setdefault(acc_key, []).append(p)
@@ -1470,7 +1473,6 @@ def run(*, dry: bool = False, now: datetime | None = None, value_fn: Callable[[d
         shared_issuer_spent: dict[str, float] = {}
         shared_bought_qty: dict[str, int] = {}
         ev = {"rows": [], "swaps": [], "sources": [], "rotation": {"buys": 0, "missing_positions": 0}}
-        picks_by_acc: dict[str, list[dict[str, Any]]] = {}
         first_broker_acc: str | None = None
         for acc_key, acc_holdings in acc_groups.items():
             acc_type = acc_holdings[0].get("account_type") or "broker"
@@ -1553,6 +1555,11 @@ def run(*, dry: bool = False, now: datetime | None = None, value_fn: Callable[[d
         ev["swaps"] = [v for v in ev["swaps"] if v["isin"] not in skipped_b
                        and (v.get("pair") or v["sign"] in ("А",) + FIXED)]
         ev["sources"] = [v for v in ev.get("sources", []) if v.get("pair")]
+    all_plan_picks = [
+        {**pk, **({"account_id": aid} if not pk.get("account_id") else {})}
+        for aid, plist in picks_by_acc.items() for pk in plist
+    ] if picks_by_acc else list(fin["picks"])
+    verify_swap_plan(ev, ctx.get("port") or [], all_plan_picks)
     block = ev["swaps"] + ev.get("sources", [])
     text = weekly_text(fin["picks"], ev["swaps"], ev.get("sources", []))
     sig = signature(fin["picks"], block)
@@ -1693,6 +1700,230 @@ def _empty_picks_reason(sel: dict[str, Any], fin: dict[str, Any]) -> str:
     return "Подходящих облигаций сейчас нет: доходность доступных бумаг после налога и комиссии не превышает фонд денежного рынка или не хватает места до потолка эмитента."
 
 
+def _strip_pair_line(line: str) -> str:
+    for sfx in ("; на эти деньги купить ", " и купить ", " и на эти деньги купить "):
+        line = line.split(sfx, 1)[0]
+    return f"{line}." if line and not line.endswith(".") else line
+
+
+def verify_swap_plan(ev: dict[str, Any], holdings: list[dict[str, Any]], picks: list[dict[str, Any]]) -> None:
+    """Финальная сверка итоговых пар после сборки: остатки, дубли, счета, лоты и покрытие выручкой."""
+    held_map: dict[tuple[str, str], float] = {}
+    for p in holdings:
+        if p.get("sec_type") in ("bond", "eurobond") and p.get("isin"):
+            q = None if isinstance(p.get("quantity"), bool) else bp._f(p.get("quantity"))
+            if q is None or q <= 0:
+                continue
+            k = (str(p.get("account_id") or db.DEFAULT_ACCOUNT_ID), str(p["isin"]).upper())
+            held_map[k] = held_map.get(k, 0.0) + q
+    rem_qty = dict(held_map)
+    used_offer: dict[str, int] = {}
+    covered_by_pick: dict[tuple[str, str], float] = {}
+    pick_cost_map: dict[tuple[str, str], float] = {}
+    pick_cost_by_isin: dict[str, float] = {}
+    for pk in picks:
+        p_isin = str(pk.get("isin") or "").upper()
+        if not p_isin:
+            continue
+        cost_v = float(bp._f(pk.get("cost_rub")) or WEEK_PER_BOND_RUB)
+        pick_cost_by_isin[p_isin] = cost_v
+        if pk.get("account_id"):
+            pick_cost_map[(str(pk["account_id"]), p_isin)] = cost_v
+
+    def _clean(items: list[dict[str, Any]], *, is_source: bool) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for v in items:
+            acc = str(v.get("account_id") or db.DEFAULT_ACCOUNT_ID)
+            isin = str(v.get("isin") or "").upper()
+            raw_qty = v.get("sell_qty")
+            qty = None if isinstance(raw_qty, bool) else bp._f(raw_qty)
+            raw_proc = v.get("proceeds")
+            proceeds = None if isinstance(raw_proc, bool) else bp._f(raw_proc)
+            raw_v_qty = v.get("qty")
+            v_qty_f = 0.0 if isinstance(raw_v_qty, bool) else (bp._f(raw_v_qty) or 0.0)
+            avail = rem_qty.get((acc, isin), 0.0 if held_map else max(0.0, v_qty_f))
+            if not isin or not qty or qty <= 0 or qty != int(qty) or not proceeds or proceeds <= 0 or qty > avail + 1e-9:
+                continue
+            pk = v.get("pair")
+            if pk:
+                p_acc = pk.get("account_id")
+                raw_p_cost, raw_p_qty = pk.get("cost_rub"), pk.get("quantity")
+                raw_lot = pk.get("buy_lot_size") if pk.get("buy_lot_size") is not None else pk.get("lot_size")
+                p_cost = None if isinstance(raw_p_cost, bool) else bp._f(raw_p_cost)
+                p_qty = None if isinstance(raw_p_qty, bool) else bp._f(raw_p_qty)
+                lot_f = 1.0 if raw_lot is None else (None if isinstance(raw_lot, bool) else bp._f(raw_lot))
+                bad = bool(p_acc and str(p_acc) != acc) or (raw_p_cost is not None and p_cost is None)
+                if not bad and pk.get("no") is None:
+                    raw_cap = pk.get("best_offer_qty")
+                    cap = None if isinstance(raw_cap, bool) else bp._f(raw_cap)
+                    p_isin = str(pk.get("isin") or "").upper()
+                    bad = (
+                        not p_qty or p_qty <= 0 or p_qty != int(p_qty)
+                        or lot_f is None or lot_f < 1 or lot_f != int(lot_f) or int(p_qty) % int(lot_f) != 0
+                        or (p_cost is not None and (p_cost <= 0 or p_cost > proceeds + 1e-6))
+                        or (raw_cap is not None and cap is None)
+                        or (cap is not None and used_offer.get(p_isin, 0) + int(p_qty) > int(cap))
+                    )
+                elif not bad and pk.get("no") is not None and p_cost is not None and p_cost > proceeds + 1e-6:
+                    # Ссылочная пара «до потолка» больше выручки: сохраняем ссылку №N, но не полное кол-во штук
+                    v["pair"] = {**pk, "quantity": None}
+                    pk = v["pair"]
+                if bad:
+                    if v.get("sign") in ("А",) + FIXED:
+                        v["pair"], v["gain"] = None, None
+                    else:
+                        continue
+            if is_source:
+                pk_s = v.get("pair") or {}
+                p_isin = str(pk_s.get("isin") or "").upper()
+                if not p_isin:
+                    continue
+                target_cost = pick_cost_map.get(
+                    (acc, p_isin),
+                    pick_cost_by_isin.get(p_isin, float(bp._f(pk_s.get("cost_rub")) or WEEK_PER_BOND_RUB)),
+                )
+                need_left = target_cost - covered_by_pick.get((acc, p_isin), 0.0)
+                if need_left <= max(1e-6, 0.02 * target_cost):
+                    continue
+                covered_by_pick[(acc, p_isin)] = covered_by_pick.get((acc, p_isin), 0.0) + proceeds
+            elif v.get("pair") and v["pair"].get("isin"):
+                p_isin = str(v["pair"]["isin"]).upper()
+                covered_by_pick[(acc, p_isin)] = covered_by_pick.get((acc, p_isin), 0.0) + min(
+                    proceeds, bp._f(v["pair"].get("cost_rub")) or proceeds
+                )
+                if v["pair"].get("no") is None and v["pair"].get("quantity"):
+                    used_offer[p_isin] = used_offer.get(p_isin, 0) + int(v["pair"]["quantity"])
+            rem_qty[(acc, isin)] = max(0.0, avail - qty)
+            out.append(v)
+        return out
+
+    ev["swaps"] = _clean(ev.get("swaps") or [], is_source=False)
+    ev["sources"] = _clean(ev.get("sources") or [], is_source=True)
+
+
+def reconcile_site_view(view: dict[str, Any] | None, portfolio: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Сверка кэша замен с текущими остатками портфеля (в т.ч. после частичных продаж)."""
+    if not view or not isinstance(view.get("swaps"), list):
+        return view
+    rem: dict[tuple[str, str], float] = {}
+    for p in portfolio:
+        if p.get("sec_type") in ("bond", "eurobond") and p.get("isin"):
+            q = None if isinstance(p.get("quantity"), bool) else bp._f(p.get("quantity"))
+            if q is None or q <= 0:
+                continue
+            k = (str(p.get("account_id") or db.DEFAULT_ACCOUNT_ID), str(p["isin"]).upper())
+            rem[k] = rem.get(k, 0.0) + q
+    clean: list[dict[str, Any]] = []
+    for r in view.get("swaps") or []:
+        det = dict(r.get("details") or {})
+        sign = det.get("sign")
+        if r.get("status") == "sold":
+            if sign in ("А",) + FIXED:
+                acc = str(r.get("account_id") or det.get("account_id") or db.DEFAULT_ACCOUNT_ID)
+                isin = str(r.get("isin") or "").upper()
+                avail = rem.get((acc, isin), 0.0)
+                raw_req = r.get("quantity")
+                req = 0.0 if isinstance(raw_req, bool) else (bp._f(raw_req) or 0.0)
+                raw_sold = r.get("bought_qty")
+                sold_q = 0.0 if isinstance(raw_sold, bool) else (bp._f(raw_sold) or 0.0)
+                raw_held = det.get("held_qty")
+                held = None if isinstance(raw_held, bool) else bp._f(raw_held)
+                if req > 0 and avail >= 1.0 - 1e-9 and (det.get("partial_sale") or 0 < sold_q < req - 1e-9):
+                    if sign == "А" and held is not None and held > 0:
+                        need_left = req - max(0.0, held - avail)
+                    else:
+                        need_left = max(0.0, req - sold_q)
+                    rem_qty = min(math.floor(need_left + 1e-9), math.floor(avail + 1e-9))
+                    if rem_qty >= 1:
+                        det["remaining_qty"] = rem_qty
+                        if sold_q > 0:
+                            det["sold_qty"] = int(sold_q) if sold_q == int(sold_q) else sold_q
+                        cost = bp._f(r.get("cost_rub"))
+                        r = {
+                            **r,
+                            "cost_rub": round(cost * rem_qty / req, 2) if cost else cost,
+                            "details": det,
+                        }
+                        rem[(acc, isin)] = max(0.0, avail - rem_qty)
+                    else:
+                        det["remaining_qty"] = 0
+                        r = {**r, "details": det}
+                elif det.get("remaining_qty"):
+                    det["remaining_qty"] = 0
+                    r = {**r, "details": det}
+            clean.append(r)
+            continue
+        if r.get("status") != "shown":
+            clean.append(r)
+            continue
+        acc = str(r.get("account_id") or det.get("account_id") or db.DEFAULT_ACCOUNT_ID)
+        isin = str(r.get("isin") or "").upper()
+        raw_req = r.get("quantity")
+        req = 0.0 if isinstance(raw_req, bool) else (bp._f(raw_req) or 0.0)
+        avail = rem.get((acc, isin), 0.0)
+        if avail < 1.0 - 1e-9 or req <= 0:
+            continue
+        raw_held = det.get("held_qty")
+        held = None if isinstance(raw_held, bool) else bp._f(raw_held)
+        if held is not None and held > 0 and avail < held - 1e-9:
+            if sign not in ("А",) + FIXED:
+                continue  # позиция уменьшилась после расчёта — условная замена Б/В/Г/Д устарела
+            if sign == "А":
+                need_left = req - max(0.0, held - avail)
+                new_qty = min(math.floor(need_left + 1e-9), math.floor(avail + 1e-9))
+                if new_qty < 1:
+                    continue
+                if new_qty < req - 1e-9:
+                    cost = bp._f(r.get("cost_rub"))
+                    det.update(pair=None, gain_pp=None, net_benefit_rub=None, line=_strip_pair_line(det.get("line") or ""))
+                    r = {**r, "quantity": new_qty, "cost_rub": round(cost * new_qty / req, 2) if cost else cost, "details": det}
+                    req = float(new_qty)
+        if avail < req - 1e-9:
+            if sign not in ("А",) + FIXED:
+                continue  # частичный остаток не позволяет выполнить полную замену Б/В/Г/Д
+            new_qty = math.floor(avail + 1e-9)
+            cost = bp._f(r.get("cost_rub"))
+            det.update(pair=None, gain_pp=None, net_benefit_rub=None, line=_strip_pair_line(det.get("line") or ""))
+            r = {**r, "quantity": new_qty, "cost_rub": round(cost * new_qty / req, 2) if cost else cost, "details": det}
+            req = float(new_qty)
+        if (pair := det.get("pair")):
+            p_acc = pair.get("account_id")
+            raw_p_cost = pair.get("cost_rub")
+            p_cost = None if isinstance(raw_p_cost, bool) else bp._f(raw_p_cost)
+            raw_proceeds = r.get("cost_rub")
+            proceeds = None if isinstance(raw_proceeds, bool) else bp._f(raw_proceeds)
+            raw_pq, raw_lot = pair.get("quantity"), pair.get("lot_size")
+            p_qty = None if isinstance(raw_pq, bool) else bp._f(raw_pq)
+            lot_f = 1.0 if raw_lot is None else (None if isinstance(raw_lot, bool) else bp._f(raw_lot))
+            bad = (
+                bool(p_acc and str(p_acc) != acc)
+                or (raw_p_cost is not None and p_cost is None)
+                or (raw_proceeds is not None and proceeds is None)
+            )
+            if not bad and pair.get("no") is None:
+                bad = bool(
+                    (p_cost is not None and proceeds is not None and p_cost > proceeds + 1e-6)
+                    or (raw_pq is not None and (
+                        not p_qty or p_qty <= 0 or p_qty != int(p_qty)
+                        or lot_f is None or lot_f < 1 or lot_f != int(lot_f) or int(p_qty) % int(lot_f) != 0
+                    ))
+                )
+            if bad:
+                if sign not in ("А",) + FIXED:
+                    continue
+                det.update(pair=None, gain_pp=None, net_benefit_rub=None, line=_strip_pair_line(det.get("line") or ""))
+                r = {**r, "details": det}
+        rem[(acc, isin)] = max(0.0, avail - req)
+        clean.append(r)
+    rot = view.get("rotation")
+    if rot:
+        rot = {**rot, "found": any(
+            r["status"] == "shown" and (r.get("details") or {}).get("net_benefit_rub") is not None
+            for r in clean
+        )}
+    return {**view, "swaps": clean, "rotation": rot}
+
+
 def _content(picks: list[dict[str, Any]], swaps: list[dict[str, Any]]) -> list[list[Any]]:
     multi = any(v.get("account_type") == "iis3" for v in swaps)
     return ([["week", p["secid"], p["quantity"], p["price_limit"]] for p in picks]
@@ -1770,6 +2001,8 @@ def save_view(today: date, picks: list[dict[str, Any]], swaps: list[dict[str, An
                                                                      "yield_pct": pk.get("net_yield", pk.get("shown_yield")),
                                                                      "net_yield": pk.get("net_yield"),
                                                                      "quantity": pk.get("quantity"),
+                                                                     "cost_rub": pk.get("cost_rub"),
+                                                                     "lot_size": pk.get("buy_lot_size") or pk.get("lot_size") or 1,
                                                                      "price_limit": pk.get("price_limit")} if pk else None)}})
     db.save_bond_picks(rows)
     db.set_state(STATE_VIEW, {**updated, "run_id": run_id})
@@ -1862,11 +2095,7 @@ def site_view(now: datetime | None = None, *,
             if muted or blocked(candidate, against=r if details.get("sign") != "Д" else None):
                 if details.get("sign") in ("Б", "В", "Г"):
                     continue
-                line = details.get("line") or ""
-                for suffix in ("; на эти деньги купить ", " и купить ", " и на эти деньги купить "):
-                    line = line.split(suffix, 1)[0]
-                if line and not line.endswith("."):
-                    line += "."
+                line = _strip_pair_line(details.get("line") or "")
                 details = {**details, "pair": None, "gain_pp": None, "line": line, "blocked_pair": True}
                 r = {**r, "details": details}
         swaps.append(r)
@@ -1935,10 +2164,13 @@ def merged_view(now: datetime | None = None, *, swap_view: dict[str, Any] | None
         rows.append(item)
 
     # Источники «Д» показываем только когда есть реальная покупка (kind='pick'), не справочная витрина showcase
-    shown_buy_isins = {
-        (r.get("isin") or "").upper() for r in rows
+    shown_buy_keys = {
+        (str(r.get("account_id") or (r.get("details") or {}).get("account_id") or db.DEFAULT_ACCOUNT_ID),
+         (r.get("isin") or "").upper())
+        for r in rows
         if r.get("status") == "shown" and not r.get("only_ceiling") and r.get("isin")
     }
+    shown_buy_isins = {isin for _, isin in shown_buy_keys}
     has_shown_buys = any(r.get("status") == "shown" and not r.get("only_ceiling") for r in rows)
 
     def _source_visible(r: dict[str, Any]) -> bool:
@@ -1951,7 +2183,7 @@ def merged_view(now: datetime | None = None, *, swap_view: dict[str, Any] | None
         if det.get("sign") != "Д" or det.get("blocked_pair") or is_kept:
             return False
         pair_isin = ((det.get("pair") or {}).get("isin") or "").strip().upper()
-        if pair_isin and pair_isin not in shown_buy_isins:
+        if pair_isin and ((str(r_acc), pair_isin) not in shown_buy_keys if has_iis else pair_isin not in shown_buy_isins):
             return False
         return True
 
@@ -2029,15 +2261,51 @@ def portfolio_marks_by_account(view: dict[str, Any] | None) -> dict[tuple[str, s
         details = r.get("details") or {}
         sign = details.get("sign")
         isin = (r.get("isin") or "").upper()
-        if sign == "Д" or not isin or r.get("status") != "shown":
+        if sign == "Д" or not isin:
+            continue
+        status = r.get("status")
+        partial_rem_qty: int | None = None
+        if status == "sold":
+            if sign not in ("А",) + FIXED:
+                continue
+            raw_rem = details.get("remaining_qty")
+            rem_f = None if isinstance(raw_rem, bool) else bp._f(raw_rem)
+            if not rem_f or rem_f < 1:
+                continue
+            partial_rem_qty = int(rem_f)
+        elif status != "shown":
             continue
         acc_id = str(r.get("account_id") or details.get("account_id") or db.DEFAULT_ACCOUNT_ID)
         key = (acc_id, isin)
         if key in out:
             continue
+        if partial_rem_qty is not None:
+            raw_sold = details.get("sold_qty") if details.get("sold_qty") is not None else r.get("bought_qty")
+            sold_f = None if isinstance(raw_sold, bool) else bp._f(raw_sold)
+            base_reason = mark_reason(r)
+            tail = (
+                f"продано {int(sold_f)} шт., осталось продать {partial_rem_qty} шт."
+                if sold_f and sold_f > 0
+                else f"осталось продать {partial_rem_qty} шт."
+            )
+            out[key] = {"id": r["id"], "reason": f"{base_reason} · {tail}", "quantity": partial_rem_qty, "order": order,
+                        "sign": sign,
+                        "partial_remainder": True,
+                        "account_id": acc_id,
+                        "account_type": details.get("account_type") or "broker",
+                        "replacement": None,
+                        "price_limit": r.get("price_limit"),
+                        "keep_days": KEEP_DAYS_A if sign == "А" else KEEP_DAYS}
+            continue
         pair = details.get("pair")
-        replacement = (_replacement_text({**pair, "no": None})
-                       if pair and pair.get("quantity") and pair.get("price_limit") else None)
+        p_cost, proceeds = bp._f((pair or {}).get("cost_rub")), bp._f(r.get("cost_rub"))
+        fits = p_cost is None or proceeds is None or p_cost <= proceeds + 1e-6
+        if pair and pair.get("quantity") and pair.get("price_limit") and fits:
+            replacement = _replacement_text({**pair, "no": None})
+        elif pair and pair.get("no") is not None and pair.get("name") and pair.get("price_limit"):
+            replacement = f"«{pair['name']}» на сумму продажи (не дороже {_price(pair['price_limit'])}%)"
+        else:
+            replacement = None
         out[key] = {"id": r["id"], "reason": mark_reason(r), "quantity": r.get("quantity"), "order": order,
                     "sign": sign,
                     "account_id": acc_id,

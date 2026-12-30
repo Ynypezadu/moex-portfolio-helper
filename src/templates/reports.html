@@ -22,6 +22,68 @@
   {% else %}<p>Ближайших событий нет.</p>{% endfor %}
 {% endmacro %}
 {% call report('plan', 'План') %}
+  {% if agent_schedule and agent_schedule.sections %}
+    <details class="plan-schedule">
+      <summary class="plan-sched-toggle">
+        <span class="plan-sched-toggle-title">Расписание агента</span>
+        <span class="plan-sched-tz-pill">{{ agent_schedule.timezone_short }}</span>
+      </summary>
+      <div class="plan-sched-body">
+        <p class="plan-sched-note">{{ agent_schedule.timezone_note }}</p>
+        {% for section in agent_schedule.sections %}
+          <section class="plan-sched-group" aria-label="{{ section.title }}">
+            <h4 class="plan-sched-head">{{ section.title }}</h4>
+            {% if section.layout == 'intervals' %}
+              <div class="plan-sched-list">
+                {% for item in section.rows %}
+                  <article class="plan-sched-item is-interval">
+                    <div class="plan-sched-when">
+                      <span class="plan-sched-pill">{{ item.when }}</span>
+                      {% if item.sub %}<span class="plan-sched-sub">{{ item.sub }}</span>{% endif %}
+                    </div>
+                    <div class="plan-sched-desc">
+                      <b>{{ item.title }}</b>
+                      {% if item.detail %}<p>{{ item.detail }}</p>{% endif %}
+                    </div>
+                  </article>
+                {% endfor %}
+              </div>
+            {% elif section.layout == 'timeline' %}
+              <ol class="plan-sched-timeline">
+                {% for item in section.rows %}
+                  <li class="plan-sched-step{% if item.emphasis %} is-key{% endif %}">
+                    <div class="plan-sched-when">
+                      <time>{{ item.when }}</time>
+                      {% if item.sub %}<span class="plan-sched-sub">{{ item.sub }}</span>{% endif %}
+                    </div>
+                    <div class="plan-sched-desc">
+                      <b>{{ item.title }}</b>
+                      {% if item.detail %}<p>{{ item.detail }}</p>{% endif %}
+                    </div>
+                  </li>
+                {% endfor %}
+              </ol>
+            {% else %}
+              <div class="plan-sched-list">
+                {% for item in section.rows %}
+                  <article class="plan-sched-item">
+                    <div class="plan-sched-when">
+                      <span class="plan-sched-label">{{ item.when }}</span>
+                      {% if item.sub %}<span class="plan-sched-sub">{{ item.sub }}</span>{% endif %}
+                    </div>
+                    <div class="plan-sched-desc">
+                      <b>{{ item.title }}</b>
+                      {% if item.detail %}<p>{{ item.detail }}</p>{% endif %}
+                    </div>
+                  </article>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </section>
+        {% endfor %}
+      </div>
+    </details>
+  {% endif %}
   {{ plan_rows(project_plan.upcoming) }}
   {% if project_plan.past %}
     <details><summary>Прошедшие даты за неделю</summary>{{ plan_rows(project_plan.past) }}</details>

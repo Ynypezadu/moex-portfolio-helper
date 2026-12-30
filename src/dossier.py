@@ -361,7 +361,8 @@ def _num_girbo(dct: dict[str, Any] | None, key: str) -> float | None:
 
 
 def girbo_wc_gap(item: dict[str, Any], today: date, raw_path: Any = None,
-                 girbo_dir: Path | None = None, *, allow_net: bool = True) -> tuple[int, float] | None:
+                 girbo_dir: Path | None = None, *, allow_net: bool = True,
+                 include_below_threshold: bool = False) -> tuple[int, float] | None:
     """N064: возвращает (год_отчёта, разница_пп), если запасы+дебиторка (1210+1230) выросли быстрее выручки (2110) > 20 п.п."""
     code = _code(item)
     inn = str(item.get("inn") or "").strip() or (_inn(code, raw_path, allow_net=allow_net) if code else None)
@@ -410,7 +411,7 @@ def girbo_wc_gap(item: dict[str, Any], today: date, raw_path: Any = None,
     if wc_p <= 0 or rv_c is None or rv_p is None or rv_p <= 0:
         return None
     diff_pp = ((wc_c / wc_p - 1.0) - (rv_c / rv_p - 1.0)) * 100.0
-    if diff_pp > GIRBO_WC_GAP_PP:
+    if include_below_threshold or diff_pp > GIRBO_WC_GAP_PP:
         return (per, diff_pp)
     return None
 
@@ -697,6 +698,18 @@ def structured_view(item: dict[str, Any], *, today: date | None = None, db_path:
     except Exception:  # noqa: BLE001
         decisions = []
     lines = build(item, parts=UI_PARTS, db_path=db_path, raw_path=raw_path, allow_net=allow_net, today=ref_day)
+    # Только подробности по клику. В контекст моделей и торговые решения эти наблюдения не входят.
+    try:
+        import bond_terms
+        lines[:0] = bond_terms.notes(item, ref_day, db_path=db_path, raw_path=raw_path)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        lines.append("Сверка условий выпуска временно недоступна.")
+    try:
+        import portfolio_watch
+        if note := portfolio_watch.price_note(item, ref_day, db_path=db_path):
+            lines.insert(0, note)
+    except (sqlite3.Error, ValueError, TypeError):
+        pass
     return {
         "name": item.get("name") or secid or isin or "Бумага",
         "isin": isin or None,

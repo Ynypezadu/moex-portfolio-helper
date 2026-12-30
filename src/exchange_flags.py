@@ -371,6 +371,11 @@ def check(portfolio: list[dict[str, Any]], fetch: Callable[[str], dict[str, Any]
             watch.discard(isin)
     watch &= set(now)
     save()
+    try:
+        import bond_terms
+        bond_terms.observe(bonds, fetched, today)
+    except Exception as exc:
+        log(f"[exchange_flags] сверка условий пропущена ({type(exc).__name__})")
     if out["failed"]:
         log(f"[exchange_flags] проверено {len(bonds)}, не удалось {len(out['failed'])}: {', '.join(out['failed'][:5])}")
     return out

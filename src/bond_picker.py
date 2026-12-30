@@ -2906,6 +2906,69 @@ def _requires_lqdt_spread(account: dict[str, Any], planned_rub: float) -> bool:
     return cash < MIN_POSITION_RUB and excess >= MIN_POSITION_RUB
 
 
+def _check_budget_picks(
+    picks: list[dict[str, Any]], *, max_bond_rub: float, max_total_rub: float,
+    fund_spent_rub: float = 0.0, cash_cover_rub: float | None = None,
+    allow_lqdt: bool = True, account_id: str | None = None,
+) -> str | None:
+    """Финальная сверка собранных покупок счёта: лоты, дубли, бюджет облигаций и общий лимит с фондами."""
+    if not picks:
+        return None
+    for lim_name, lim_val in (
+        ("max_bond_rub", max_bond_rub),
+        ("max_total_rub", max_total_rub),
+        ("fund_spent_rub", fund_spent_rub),
+    ):
+        if isinstance(lim_val, bool) or _f(lim_val) is None or float(lim_val) < 0:
+            return f"некорректный лимит бюджета ({lim_name})"
+    if cash_cover_rub is not None and (
+        isinstance(cash_cover_rub, bool) or _f(cash_cover_rub) is None or float(cash_cover_rub) < 0
+    ):
+        return "некорректный лимит бюджета (cash_cover_rub)"
+    seen: set[str] = set()
+    total = 0.0
+    for p in picks:
+        if account_id is not None and p.get("account_id") not in (None, account_id):
+            return f"чужой счёт у {p.get('secid') or p.get('isin')}"
+        raw_cost, raw_qty, raw_lot = p.get("cost_rub"), p.get("quantity"), p.get("lot_size")
+        if isinstance(raw_cost, bool) or isinstance(raw_qty, bool) or isinstance(raw_lot, bool):
+            return f"битый лот/сумма у {p.get('secid') or p.get('isin')}"
+        cost, qty = _f(raw_cost), _f(raw_qty)
+        lot_f = 1.0 if raw_lot is None else _f(raw_lot)
+        if (
+            not cost or cost <= 0 or not qty or qty <= 0 or qty != int(qty)
+            or lot_f is None or lot_f < 1 or lot_f != int(lot_f) or int(qty) % int(lot_f)
+        ):
+            return f"битый лот/сумма у {p.get('secid') or p.get('isin')}"
+        code = str(p.get("isin") or p.get("secid") or "").upper()
+        if not code or code in seen:
+            return f"дубль выпуска {code or '?'}"
+        seen.add(code)
+        total += cost
+    if not math.isfinite(total):
+        return "некорректная сумма покупок"
+    if round(total, 2) > round(max_bond_rub, 2) + 1e-6 or round(total + fund_spent_rub, 2) > round(max_total_rub, 2) + 1e-6:
+        return f"перерасход бюджета: {total + fund_spent_rub:.2f} > {max_total_rub:.2f}"
+    if not allow_lqdt and cash_cover_rub is not None and round(total + fund_spent_rub, 2) > round(cash_cover_rub, 2) + 1e-6:
+        return "использован LQDT без проверки спреда"
+    return None
+
+
+def _abort_budget_check(today: date, account_ids: list[str], note: str) -> None:
+    """Перекрывает прошлую выдачу строкой kind='none' по каждому счёту и снимает отложенную отправку."""
+    rid = uuid.uuid4().hex[:12]
+    rows = [
+        {"run_id": rid, "kind": "none", "account_id": aid, "free_rub": 0.0, "text": note,
+         "details": {"market_checked": True, "budget_check_failed": True}}
+        for aid in account_ids
+    ]
+    with db.atomic():
+        db.save_bond_picks(rows)
+        db.set_state(STATE_SITE_NOTE, {"date": today.isoformat(), "text": note})
+        db.set_state(STATE_PENDING_TG, None)
+        db.set_state(STATE_DUAL_MARKET_WAIT, None)
+
+
 def _run_dual_accounts(*, dry: bool, today: date, value_fn: Callable[[dict[str, Any]], float],
                        scout_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None, scout: bool,
                        ignore_trading_hours: bool, log: Callable[[str], None],
@@ -3178,6 +3241,7 @@ def _run_dual_accounts(*, dry: bool, today: date, value_fn: Callable[[dict[str, 
                     "short_label": short_l,
                     "available_rub": float(inf.get("total_avail_rub") or 0.0),
                     "bond_budget_rub": b_budget,
+                    "uses_lqdt": uses_lqdt,
                     "picks": picks_a,
                     "fund_rate": fin_a.get("fund_rate"),
                     "funding_note": note_a,
@@ -3253,6 +3317,36 @@ def _run_dual_accounts(*, dry: bool, today: date, value_fn: Callable[[dict[str, 
         amount_rub=total_bond_budget,
         dual_summary=summary_rows,
     )
+    budget_errors: list[str] = []
+    for aid, blk in picks_by_acc.items():
+        inf = acc_map.get(aid) or {}
+        fund_a = sum(float(v) for k, v in (fund_by_acc.get(aid) or {}).items() if k != "money")
+        cash_a = float(inf.get("cash_avail_rub") or 0.0) + float(inf.get("forced_sell_net_rub") or 0.0)
+        err = _check_budget_picks(
+            blk.get("picks") or [],
+            max_bond_rub=float(blk["bond_budget_rub"]),
+            max_total_rub=float(inf.get("total_avail_rub") or 0.0),
+            fund_spent_rub=fund_a,
+            cash_cover_rub=cash_a,
+            allow_lqdt=(blk["account_type"] != "iis3") or bool(blk.get("uses_lqdt")),
+            account_id=aid,
+        )
+        if err:
+            budget_errors.append(f"{blk['short_label']}: {err}")
+    if budget_errors:
+        note = "Подбор облигаций отложен: не пройдена проверка бюджета счетов."
+        log(f"[bond_picker] budget check failed: {'; '.join(budget_errors)}")
+        if not dry:
+            if portfolio_changed(prep):
+                return {**result, "status": "portfolio_changed"}
+            _abort_budget_check(today, list(ordered_ids), note)
+            db.set_state(
+                STATE_DUAL_SUMMARY,
+                {"date": today.isoformat(), "accounts": _build_summary(
+                    {aid: 0.0 for aid in ordered_ids}, {aid: None for aid in ordered_ids}
+                )},
+            )
+        return {**result, "status": "budget_check_failed", "budget_errors": budget_errors}
     if dry:
         return result
     if portfolio_changed(prep):
@@ -3317,6 +3411,7 @@ def _run_dual_accounts(*, dry: bool, today: date, value_fn: Callable[[dict[str, 
         db.save_bond_picks(rows)
         db.set_state(STATE_DUAL_SUMMARY, {"date": today.isoformat(), "accounts": summary_rows})
         db.set_state(STATE_DUAL_MARKET_WAIT, None)
+        db.set_state(STATE_SITE_NOTE, None)
     if combined_picks:
         try:
             import pit_store
@@ -3682,6 +3777,30 @@ def run(*, dry: bool = False, now: datetime | None = None, today: date | None = 
     fmt_basis = {**decision, "report_date": money["report_date"], **({"budget_label_rub": budget_label_rub} if budget_label_rub is not None else {})}
     text = FUND_RATE_UNAVAILABLE if missing_fund else format_text(fmt_basis, fin["picks"], amount)
     result.update(status="ok", select=sel, final=fin, text=text, amount_rub=amount)
+    if fin["picks"]:
+        cap_total = amount if (amount_override is not None or decision.get("basis") != "report") else (
+            cash_avail + (lqdt_funding if lqdt_excess_net >= MIN_POSITION_RUB else 0.0)
+        )
+        eff_fund = 0.0 if (amount_override is not None or decision.get("basis") != "report") else (
+            raw_non_lqdt_used if lqdt_excess_net >= MIN_POSITION_RUB else (
+                float(ctx.get("non_lqdt_fund_reserve_rub") or 0.0) if reserve_from_cash > 0 else fund_reserve
+            )
+        )
+        err = _check_budget_picks(
+            fin["picks"], max_bond_rub=amount, max_total_rub=cap_total, fund_spent_rub=eff_fund,
+            account_id=account.get("account_id"),
+        )
+        if err:
+            log(f"[bond_picker] budget check failed: {err}")
+            if not dry:
+                if portfolio_changed(prep):
+                    return {**result, "status": "portfolio_changed"}
+                _abort_budget_check(
+                    today,
+                    [account.get("account_id") or db.DEFAULT_ACCOUNT_ID],
+                    "Подбор облигаций отложен: не пройдена проверка бюджета.",
+                )
+            return {**result, "status": "budget_check_failed", "budget_errors": [err]}
     if dry:
         return result
     if portfolio_changed(prep):
@@ -3717,6 +3836,7 @@ def run(*, dry: bool = False, now: datetime | None = None, today: date | None = 
         rows = [{"run_id": run_id, "kind": "none", "mmf_rate": mmf, "free_rub": money["free_rub"], "text": text}]
     db.save_bond_picks(rows)
     db.set_state(STATE_DUAL_MARKET_WAIT, None)
+    db.set_state(STATE_SITE_NOTE, None)
     try:
         import pit_store
         board_rows = prep.get("board_rows") or []

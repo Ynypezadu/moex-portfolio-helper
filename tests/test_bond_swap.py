@@ -1380,7 +1380,7 @@ def test_scheduled_purchases_use_one_protection_snapshot(monkeypatch, picker_fai
     messages = _fake_run(monkeypatch, [], [], low=False)
     if not picker_fails:
         # Независимые режимы могут быть готовы в один день, решает факт отправки денежного подбора.
-        decisions = iter([{"run": False, "low": True}, {"run": True, "low": False}])
+        decisions = iter([{"run": False, "low": True}, {"run": True, "low": False, "amount_rub": 20_000.0}])
         monkeypatch.setattr(bp, "decide", lambda *a, **k: next(decisions))
     monkeypatch.setattr(bs, "evaluate", original_evaluate)
     monkeypatch.setenv("BOND_PICKER_ENABLED", "1")

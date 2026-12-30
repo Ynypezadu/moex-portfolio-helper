@@ -102,6 +102,18 @@ def _merge_issuer(first: dict, second: dict) -> dict:
     return first if first.get("window_end") else second
 
 
+def local_body(blob: bytes) -> str:
+    """Читаем сохранённый текст АЗИПИ с общим ограничением размера."""
+    if not isinstance(blob, bytes) or len(blob) > _MAX_TEXT:
+        return ""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(blob)) as gz:
+            raw = gz.read(_MAX_TEXT + 1)
+        return raw.decode() if len(raw) <= _MAX_TEXT else ""
+    except (OSError, EOFError, zlib.error, UnicodeError):
+        return ""
+
+
 def issuer_evidence(isin: str, event: date, today: date) -> dict:
     """Читаем сохранённые раскрытия целиком. Код в индексе ленты может относиться к другому выпуску."""
     path = db.raw_news_path()
@@ -118,14 +130,10 @@ def issuer_evidence(isin: str, event: date, today: date) -> dict:
             for title, url, blob in rows:
                 if not _ISSUER.fullmatch(url or "") or not isinstance(blob, bytes):
                     continue
-                try:
-                    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as gz:
-                        raw = gz.read(_MAX_TEXT + 1)
-                    if len(raw) > _MAX_TEXT or isin.encode() not in raw.upper():
-                        continue
-                    item = _issuer(f"{title} {raw.decode()}", isin, event, url)
-                except (OSError, EOFError, zlib.error, UnicodeError):
+                body = local_body(blob)
+                if isin not in body.upper():
                     continue
+                item = _issuer(f"{title} {body}", isin, event, url)
                 result = _merge_issuer(result, item)
     except (OSError, sqlite3.Error):
         return {}
