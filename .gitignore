@@ -14,6 +14,5 @@ __pycache__/
 .pytest-db-*/
 backups/
 data/girbo/
-music/
 .DS_Store
 knowledge.json

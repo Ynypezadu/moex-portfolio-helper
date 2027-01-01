@@ -5522,6 +5522,9 @@ def test_portfolio_summary_splits_lqdt_and_gold_from_equities(tmp_path, monkeypa
 def test_tax_wash_done_endpoint_and_ui_and_iis_transfer_hint(tmp_path, monkeypatch):
     import app as app_module
     import calendar_utils as cu
+    # Сценарий декабрьской подготовки к переводу, независимо от даты запуска тестов.
+    from datetime import date
+    monkeypatch.setattr(cu, "today_msk", lambda now=None: date(2026, 12, 14))
 
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "wash-transfer.db")
     db.init_db()

@@ -24,7 +24,7 @@ from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -63,7 +63,6 @@ import learning
 import llm_balances
 import llm_usage
 import market_regime
-import music
 import outlook
 import offers
 import pit_store
@@ -2133,19 +2132,6 @@ async def lifespan(app: FastAPI):
     signal_guard.snapshot = None
 
 
-class _SelectiveGZipMiddleware:
-    """GZip для HTML/JSON, но без пересжатия аудио-файлов /music/ (сохраняет Range/Content-Length)."""
-    def __init__(self, asgi_app: Any, minimum_size: int = 1024):
-        self._app = asgi_app
-        self._gzip = GZipMiddleware(asgi_app, minimum_size=minimum_size)
-
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope.get("type") == "http" and str(scope.get("path") or "").startswith("/music/"):
-            await self._app(scope, receive, send)
-            return
-        await self._gzip(scope, receive, send)
-
-
 app = FastAPI(
     title="MOEX Portfolio Helper",
     lifespan=lifespan,
@@ -2153,7 +2139,7 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-app.add_middleware(_SelectiveGZipMiddleware, minimum_size=1024)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 # ---------------------------------------------------------------------------
@@ -2593,22 +2579,6 @@ def favicon():
     # Иконка без пароля: в ней нет данных, а браузер просит её отдельно
     return Response(content=FAVICON_SVG, media_type="image/svg+xml",
                     headers={"Cache-Control": "public, max-age=86400"})
-
-
-@app.get("/music/{filename}", include_in_schema=False)
-def music_file(request: Request, filename: str):
-    auth_resp = auth_dependency(request)
-    if auth_resp:
-        return auth_resp
-    resolved = music.resolve_track(filename)
-    if resolved is None:
-        raise HTTPException(status_code=404, detail="Трек не найден")
-    path, media_type = resolved
-    return FileResponse(
-        path,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
 
 
 RISK_PRICE_BELOW = 80.0       # цена ниже (% номинала) — «дёшево» только вместе с низким рейтингом
@@ -3961,7 +3931,6 @@ def _render_snapshot(request: Request | None, *, signals_only=False) -> HTMLResp
             "last_update": last_update_label,
             "data_guard_line": _data_guard_line(),
             "next_run": _next_run_text(),
-            "music_tracks": music.list_tracks(),
         },
     )
 

@@ -13,7 +13,6 @@
     return node;
   };
   move('#tools', '#btn-upload', '#file-input');
-  if ($('#btn-music')) move('#tools', '#btn-music', '#music-data', '#bg-music');
   all('.topbar-actions button').forEach(b => {
     b.append(make('span', b.getAttribute('aria-label') || b.title));
     b.addEventListener('click', () => $('#extras').hidePopover());

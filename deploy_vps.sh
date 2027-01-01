@@ -43,7 +43,6 @@ if [[ "$PROJECT_DIR" != "$APP_DIR" ]]; then
         --exclude '*.db*' \
         --exclude '*.sqlite*' \
         --exclude 'backups' \
-        --exclude 'music' \
         --exclude '__pycache__' \
         --exclude '.pytest_cache' \
         --exclude '.venv' \

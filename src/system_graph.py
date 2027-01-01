@@ -20,7 +20,6 @@ import db
 import health
 import llm_usage
 import market_regime
-import music
 import target_portfolio
 import tg_notifier
 import weekly_review
@@ -119,13 +118,6 @@ def _probe_bybit() -> tuple[str, str]:
     if any(view.get(k) for k in ("stale", "failed", "funding_stale", "funding_failed")):
         return "warn", "Подключён, данные устарели или сбой"
     return "active", "Подключён, баланс в сводке"
-
-
-def _probe_music() -> tuple[str, str]:
-    tracks = music.list_tracks()
-    if not tracks:
-        return "optional_off", "Треков нет (кнопка скрыта)"
-    return "active", f"Треков в библиотеке: {len(tracks)}"
 
 
 def _probe_market_regime() -> tuple[str, str]:
@@ -360,18 +352,6 @@ NODES: list[dict[str, Any]] = [
         "toggle_hint": "BYBIT_BALANCE_ENABLED=1 + BYBIT_API_KEY / BYBIT_SECRET",
         "probe": _probe_bybit,
     },
-    {
-        "id": "music",
-        "column": "sources",
-        "title": "Фоновая музыка (опционально)",
-        "short": "Тихая кнопка-плеер в шапке, если в папке music/ есть аудиофайлы.",
-        "how": "При наличии треков добавляет кнопку вкл/выкл в шапку; при пустой папке кнопка полностью скрыта.",
-        "schedule": "По запросу на сайте",
-        "modules": ["music.py"],
-        "optional": True,
-        "toggle_hint": "Файлы в папке music/",
-        "probe": _probe_music,
-    },
     # --- 2. Правила и контроль ---
     {
         "id": "market_regime",
@@ -593,7 +573,6 @@ EDGES: list[tuple[str, str, str]] = [
     ("news_llm", "weekly_review", "разбор ленты и досье"),
     ("news_llm", "llm_market", "вызовы моделей (если вкл.)"),
     ("bybit", "web_desk", "оценка в сводке"),
-    ("music", "web_desk", "кнопка плеера"),
     ("market_regime", "target_portfolio", "доля EQMX и резерв LQDT"),
     ("market_regime", "bond_picker", "планка рейтинга AA−/A−"),
     ("risk_guard", "bond_picker", "блокировка слабых бумаг"),

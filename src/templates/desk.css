@@ -49,7 +49,6 @@
 .desk .icon-btn {background:transparent;color:var(--ink-2);border:0;border-radius:10px;height:38px;width:38px}
 .desk .icon-btn:hover {background:var(--surface-3)}
 #tools #btn-upload {width:auto;order:5;min-height:40px;border-radius:10px;margin-left:10px;font-size:13px;font-weight:600;white-space:nowrap;box-shadow:none;padding:9px 16px}
-#tools #btn-music {order:-1}
 #tools .extra-toggle {order:4;stroke-width:3}
 #tools .extra-toggle path {stroke-width:3.6}
 .fly {position:fixed;inset:auto 12px auto auto;margin:0;padding:6px;min-width:192px;max-width:calc(100vw - 20px);background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:14px;box-shadow:0 14px 40px #061e2630}

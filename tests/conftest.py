@@ -45,21 +45,19 @@ def isolated_test_database():
         with pytest.MonkeyPatch.context() as patch:
             path = Path(directory) / "agent.db"
             patch.setattr(db, "DB_PATH", path)
-            patch.setenv("AUTEMN_MUSIC_DIR", str(Path(directory) / "music"))
             db.init_db(path)
             yield
 
 
 @pytest.fixture(autouse=True)
 def isolated_per_test_database(monkeypatch):
-    """Каждый тест получает отдельную SQLite-базу и папку музыки, без протечки состояния между тестами."""
+    """Каждый тест получает отдельную SQLite-базу, без протечки состояния между тестами."""
     import db
 
     temp = TemporaryDirectory(dir=Path(db.DB_PATH).parent)
     directory = Path(temp.name)
     path = directory / "agent.db"
     monkeypatch.setattr(db, "DB_PATH", path)
-    monkeypatch.setenv("AUTEMN_MUSIC_DIR", str(directory / "music"))
     db._invalidate_caches()
     db.init_db(path)
     try:
