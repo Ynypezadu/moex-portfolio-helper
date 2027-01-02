@@ -265,6 +265,16 @@ def _parse_rate_marker(val_cell: Any) -> int | None:
     return None
 
 
+def _parse_tax_amount(val_cell: Any, field: str, *, allow_blank_none: bool = False) -> float | None:
+    """Читает денежную ячейку налогового отчёта: пустая/прочерк → 0 (или None), нечисловой мусор → ValueError."""
+    if val_cell is None or (isinstance(val_cell, str) and val_cell.strip() in ("", "-", "—", "–")):
+        return None if allow_blank_none else 0.0
+    num = vtb_parser._clean_float(val_cell)
+    if num is None:
+        raise ValueError(f"Не удалось прочитать сумму «{field}» в налоговом отчёте")
+    return num
+
+
 def parse_tax_report(path: Path | str) -> dict[str, Any]:
     """Разбирает шапку сводного налогового отчёта ВТБ (.xlsx) без персональных данных."""
     p = Path(path)
@@ -352,25 +362,25 @@ def parse_tax_report(path: Path | str) -> dict[str, Any]:
 
         if section == "broker":
             if "налогооблагаемый доход" in lbl:
-                num = vtb_parser._clean_float(val_cell)
+                num = _parse_tax_amount(val_cell, "Налогооблагаемый доход", allow_blank_none=True)
                 if num is not None:
                     broker_taxable_income = num
             elif "по ставке" in lbl:
                 current_rate = _parse_rate_marker(val_cell) or _parse_rate_marker(label)
             elif "общая налогооблагаемая база" in lbl:
-                num = vtb_parser._clean_float(val_cell) or 0.0
+                num = _parse_tax_amount(val_cell, "Общая налогооблагаемая база") or 0.0
                 broker_bases_sum += num
                 if current_rate == 15:
                     rate_15_base_rub += num
             elif "начисленный налог" in lbl:
-                tax_accrued_rub += vtb_parser._clean_float(val_cell) or 0.0
+                tax_accrued_rub += _parse_tax_amount(val_cell, "Начисленный налог") or 0.0
             elif "уплаченный налог" in lbl:
-                tax_paid_rub += vtb_parser._clean_float(val_cell) or 0.0
+                tax_paid_rub += _parse_tax_amount(val_cell, "Уплаченный налог") or 0.0
             elif "налог к возврату" in lbl:
-                tax_to_refund_sum += vtb_parser._clean_float(val_cell) or 0.0
+                tax_to_refund_sum += _parse_tax_amount(val_cell, "Налог к возврату") or 0.0
                 seen_refund = True
             elif "налог к уплате" in lbl:
-                tax_to_pay_sum += vtb_parser._clean_float(val_cell) or 0.0
+                tax_to_pay_sum += _parse_tax_amount(val_cell, "Налог к уплате") or 0.0
                 seen_pay = True
         elif section == "depository":
             if "уплаченный налог" in lbl:

@@ -675,4 +675,43 @@ def test_mark_wash_done_clamps_applied_loss_and_tracks_post_wash_summary():
     assert "После отмеченных продаж" in t2 and "не найдено" not in t2
 
 
+def test_parse_tax_report_rejects_malformed_amounts_and_accepts_blank_dashes(tmp_path):
+    import openpyxl
+
+    def _mutate(name: str, label_substr: str, value) -> Path:
+        p = _make_vtb_tax_xlsx(tmp_path / name, base_15=50_000.0, accrued_15=7_500.0, paid_15=0.0)
+        wb = openpyxl.load_workbook(p)
+        ws = wb.active
+        changed = False
+        for row in ws.iter_rows():
+            lbl = str(row[1].value or "").strip().lower()
+            if label_substr in lbl:
+                row[2].value = value
+                changed = True
+        assert changed, label_substr
+        wb.save(p)
+        wb.close()
+        return p
+
+    bad_tax = _mutate("bad_tax.xlsx", "начисленный налог", "xxx")
+    with pytest.raises(ValueError, match="Начисленный налог"):
+        td.parse_tax_report(bad_tax)
+
+    bad_base = _mutate("bad_base.xlsx", "общая налогооблагаемая база", "н/д")
+    with pytest.raises(ValueError, match="Общая налогооблагаемая база"):
+        td.parse_tax_report(bad_base)
+
+    dash_path = _mutate("dash.xlsx", "налог к возврату", "—")
+    wb = openpyxl.load_workbook(dash_path)
+    ws = wb.active
+    for row in ws.iter_rows():
+        if "налог к уплате" in str(row[1].value or "").strip().lower():
+            row[2].value = None
+    wb.save(dash_path)
+    wb.close()
+    parsed = td.parse_tax_report(dash_path)
+    assert parsed["tax_to_refund_rub"] == 0.0
+    assert parsed["tax_to_pay_rub"] == 0.0
+
+
 

@@ -1675,3 +1675,27 @@ def test_repeat_click_409_after_reconcile_preserves_confirmed_execution(client):
     assert before_sell["details"]["basis"] == "confirmed" and before_sell["details"]["execution"]["price"] == 99.2
     assert client.post(f"/api/bond-picks/{sid}/sold", headers=hdr, json={}).status_code == 409
     assert get_pick(sid)["details"] == before_sell["details"] and get_pick(sid)["status"] == "sold"
+
+
+def test_manual_price_mismatch_uses_report_price_and_excess_volume_skips_execution(client):
+    hdr = {"X-Requested-With": "XMLHttpRequest"}
+    (pid,) = db.save_bond_picks([pick_row()])
+    assert client.post(
+        f"/api/bond-picks/{pid}/bought",
+        headers=hdr,
+        json={"qty": 10, "price_pct": 98.0},
+    ).status_code == 200
+    set_bought_at(pid)
+    upload([bond_row(10)], report("2026-11-12", [deal("buy", 10, 99.1, OPENED, isin=BOND)]))
+    ex = get_pick(pid)["details"]["execution"]
+    assert ex["price"] == pytest.approx(99.1) and ex["quantity"] == 10
+
+    (oid,) = db.save_bond_picks([pick_row()])
+    assert client.post(
+        f"/api/bond-picks/{oid}/bought",
+        headers=hdr,
+        json={"qty": 10, "price_pct": 99.5},
+    ).status_code == 200
+    set_bought_at(oid)
+    upload([bond_row(20)], report("2026-11-12", [deal("buy", 15, 99.2, OPENED, isin=BOND)]))
+    assert get_pick(oid)["details"].get("execution") is None

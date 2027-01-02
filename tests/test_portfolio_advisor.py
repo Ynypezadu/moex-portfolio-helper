@@ -229,3 +229,64 @@ def test_corporate_group_and_retained_fund():
     assert d["group_fill_before"] == d["group_fill_after"] == 0.8
     assert d["fund_retained_rub"] == 12500 and d["lqdt_shift_rub"] == 20000
     assert c["funding"] == {"iis": 12500}
+
+
+def test_su52_is_skipped_in_candidate_and_portfolio():
+    su52 = pick(kind="ofz", secid="SU52005RMFS4", coupon_type="variable", ytm=2.5, duration_days=1000)
+    out = run([su52], port=[{"secid": "SU52005RMFS4", "sec_type": "bond", "value_rub": 50_000, "ytm": 2.5, "duration_days": 1000}])
+    assert out[0]["action"] == "unknown"
+
+
+def test_outcomes_skip_weekends_measure_keep_and_isolate_versions(tmp_path, monkeypatch):
+    import advisor_outcomes
+    import pit_store
+
+    db_file = tmp_path / "adv_extra.db"
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+    monkeypatch.setattr(pit_store, "pit_path", lambda *a: db_file)
+    db.init_db(db_file)
+    pit_store.init_pit_db(db_file)
+
+    keep_d = {
+        "day": "2026-02-06", "account_id": 1, "secid": BOND, "action": "keep", "reliable": True,
+        "base_qty": 10, "alt_qty": 10, "base_cost": 10_000.0, "alt_cost": 10_000.0, "fee_pct": 0.1,
+    }
+    dup_d = {**keep_d, "account_id": "1"}
+    v1_d = {
+        "day": "2026-02-06", "account_id": "bs", "secid": BOND, "action": "skip", "reliable": True,
+        "base_qty": 10, "alt_qty": 0, "base_cost": 10_000.0, "alt_cost": 0.0, "fee_pct": 0.1,
+    }
+    for ver, det in (("rates_v2", keep_d), ("rates_v2", dup_d), ("rates_v1", v1_d)):
+        pit_store.log_decision(
+            "advisor_shadow_pick",
+            rule_version=ver,
+            agent_action=det["action"],
+            subject_secid=det["secid"],
+            details=det,
+            ts="2026-02-06T12:00:00+00:00",
+            db_path=db_file,
+        )
+
+    # Суббота 2026-02-07 и воскресенье 2026-02-08 игнорируются; вход берётся с пн 2026-02-09.
+    bars = [
+        (s, "2026-02-07", 999, 999) for s in ("LQDT", BOND)
+    ] + [
+        (s, "2026-02-08", 999, 999) for s in ("LQDT", BOND)
+    ] + [
+        ("LQDT", "2026-02-09", 100.0, 100.0), (BOND, "2026-02-09", 100.0, 100.0),
+        ("LQDT", "2026-03-09", 102.0, 102.0), (BOND, "2026-03-09", 100.0, 105.0),
+        ("LQDT", "2026-03-10", 102.0, 102.0), (BOND, "2026-03-10", 100.0, 105.0),
+    ]
+    with db.get_conn(db_file) as conn:
+        conn.executemany("INSERT INTO daily_bars (secid, trade_date, close, tr) VALUES (?,?,?,?)", bars)
+        conn.commit()
+
+    pit_store.outcome_sweep(today=date(2026, 3, 20), db_path=db_file)
+    s_v2 = advisor_outcomes.summary(30, db_file, version="rates_v2")
+    s_v1 = advisor_outcomes.summary(30, db_file, version="rates_v1")
+    # account_id 1 и "1" схлопнуты в одно решение keep; v1 и v2 не смешаны.
+    assert s_v2["decisions"] == 1 and s_v2["keep_measured"] == 1 and s_v2["measured"] == 0
+    assert s_v1["decisions"] == 1 and s_v1["measured"] == 1 and s_v1["keep_measured"] == 0
+    with closing(pit_store._conn(db_file)) as conn:
+        metrics = {r[0] for r in conn.execute("SELECT DISTINCT metric FROM decision_outcomes")}
+    assert advisor_outcomes.KEEP_METRIC in metrics and advisor_outcomes.METRIC in metrics

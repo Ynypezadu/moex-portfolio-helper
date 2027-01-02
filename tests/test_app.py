@@ -4458,6 +4458,34 @@ def test_auth_throttle_uses_real_ip_behind_nginx(monkeypatch):
     # Другой клиентский IP за тем же nginx не заблокирован
     assert module._reject_basic_attempt(fake_request("203.0.113.20"), authorized=True) is None
     assert "qwerty" in module.WEAK_PASSWORDS and module.app.openapi_url is None
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+
+    # Внешний peer с поддельными X-Real-IP / X-Forwarded-For не обходит rate-limit.
+    monkeypatch.setattr(module, "_AUTH_FAILURES", {})
+    spoof_ips = [f"198.51.100.{i}" for i in range(1, module._AUTH_FAILURE_LIMIT + 2)]
+    for i in range(module._AUTH_FAILURE_LIMIT):
+        req = fake_request(spoof_ips[i], peer="198.51.100.250")
+        req.headers["x-forwarded-for"] = spoof_ips[i]
+        assert module._reject_basic_attempt(req, authorized=False).status_code == 401
+    blocked_ext = fake_request("203.0.113.99", peer="198.51.100.250")
+    blocked_ext.headers["x-forwarded-for"] = "203.0.113.99"
+    assert module._reject_basic_attempt(blocked_ext, authorized=True).status_code == 429
+
+
+def test_index_escapes_xss_in_security_name(tmp_path, monkeypatch):
+    import app as module
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "xss.db")
+    db.init_db()
+    payload = "<img src=x onerror=alert(1)>"
+    db.save_portfolio([{
+        "isin": "RU000A10XSS1", "secid": "XSS1", "name": payload,
+        "sec_type": "bond", "currency": "RUB", "quantity": 1, "report_price": 100.0, "nominal": 1000.0,
+    }])
+    html = client.get("/").text
+    assert payload not in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
 
 
 def test_index_renders_target_portfolio_donut_card_without_privacy_blur(monkeypatch, tmp_path):

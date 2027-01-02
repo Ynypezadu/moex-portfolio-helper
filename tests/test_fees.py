@@ -218,6 +218,30 @@ def test_bond_after_tax_yield_with_amort_schedule():
     assert y_rubles != pytest.approx(100.0)
     assert y_rubles == pytest.approx(y_bullet)
 
+    # Брокерский счёт: налог 13% на купон и дисконт амортизации ниже XIRR на ИИС-3.
+    y_broker = fees.bond_after_tax_yield(
+        8.0, 2.0, price_pct=95.0, coupon_pct=8.0, maturity_years=2.0, account_type="broker", buy_fee=False,
+        amort_schedule=[(1.0, 50.0), (2.0, 50.0)],
+    )
+    assert 0.0 < y_broker < y_amort
+
+    # Премиальная амортизация (price > 100) считает налоговый щит/убыток без падения.
+    y_premium = fees.bond_after_tax_yield(
+        10.0, 2.0, price_pct=105.0, coupon_pct=10.0, maturity_years=2.0, account_type="broker", buy_fee=False,
+        amort_schedule=[(1.0, 50.0), (2.0, 50.0)],
+    )
+    assert 0.0 < y_premium < 10.0
+
+    # Цена вне вилки бисекции откатывается к обычной формуле без графика.
+    y_oob_plain = fees.bond_after_tax_yield(
+        8.0, 2.0, price_pct=400.0, coupon_pct=8.0, maturity_years=2.0, account_type="iis3", buy_fee=False,
+    )
+    y_oob_amort = fees.bond_after_tax_yield(
+        8.0, 2.0, price_pct=400.0, coupon_pct=8.0, maturity_years=2.0, account_type="iis3", buy_fee=False,
+        amort_schedule=[(1.0, 50.0), (2.0, 50.0)],
+    )
+    assert y_oob_amort == pytest.approx(y_oob_plain)
+
 
 def test_working_saturday_is_trading_day_and_forced_etf_fee():
     from datetime import date
