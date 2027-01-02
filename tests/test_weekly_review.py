@@ -854,6 +854,49 @@ def test_weekly_review_reads_filtered_raw_and_disclosures_with_heartbeat(tmp_pat
     assert "NEWS:" in wr._build_prompt(date(2026, 12, 7), "2026-12-07", ["n1 | 2026-12-07 | ЦБ | Ставка"], [])
 
 
+def test_load_news_bad_published_falls_back_to_first_seen_at(tmp_path, monkeypatch):
+    raw_path = tmp_path / "raw_bad_pub.db"
+    monkeypatch.setattr(db, "raw_news_path", lambda: raw_path)
+    today = date(2026, 12, 14)
+    seen = "2026-12-12T09:00:00+00:00"
+    db.save_raw_news([{
+        "source": "Интерфакс",
+        "title": "АКРА понизило рейтинг эмитента",
+        "link": "https://example.com/bad-pub",
+        "published": "not-a-date",
+        "description": "тест",
+    }], raw_path)
+    with sqlite3.connect(raw_path) as rconn, rconn:
+        rconn.execute("UPDATE news_raw SET first_seen_at = ?", (seen,))
+
+    lines, src = wr._load_news(today, [])
+    assert src == "news_raw"
+    assert len(lines) == 1
+    assert "| 2026-12-12 | Интерфакс | АКРА понизило рейтинг эмитента" in lines[0]
+
+
+def test_load_news_disclosures_survive_broken_news_raw_and_keep_source_label(tmp_path, monkeypatch):
+    import disclosure_feed as df
+
+    raw_path = tmp_path / "raw_disc_only.db"
+    monkeypatch.setattr(db, "raw_news_path", lambda: raw_path)
+    today = date(2026, 12, 14)
+    recent = "2026-12-12T10:00:00+00:00"
+    portfolio = [{"secid": "SBER", "isin": "RU0009029540", "name": "Сбербанк", "sec_type": "stock"}]
+    df.save([{
+        "msg_id": 42, "published": recent, "org": "Сбербанк", "inn": "7707083893",
+        "title": "Неисполнение обязательств по облигациям", "event_date": None, "url": "https://d/42",
+    }], {"7707083893": "SBER"}, {"7707083893"}, raw_path)
+    with sqlite3.connect(raw_path) as rconn, rconn:
+        # Имитируем сломанную схему news_raw (нет нужной колонки first_seen_at).
+        rconn.execute("CREATE TABLE news_raw (id INTEGER PRIMARY KEY, title TEXT)")
+
+    lines, src = wr._load_news(today, portfolio)
+    assert src == "disclosures"
+    assert len(lines) == 1
+    assert "АЗИПИ" in lines[0] and "Неисполнение обязательств" in lines[0]
+
+
 def test_weekly_review_sends_tg_alert_only_on_critical_portfolio_risk(tmp_path, monkeypatch):
     import tg_notifier
 

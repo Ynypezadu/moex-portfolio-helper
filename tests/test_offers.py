@@ -484,7 +484,39 @@ def test_put_and_cancelled_on_the_same_date_has_no_kind(monkeypatch):
         ["2026-12-10", "Оферта"],
         ["2026-12-10", "Оферта (отменено)"],
     ]))
-    assert offers.offer_info("RU000A104Y98", "2026-12-10")["kind"] is None
+    info = offers.offer_info("RU000A104Y98", "2026-12-10")
+    assert info["kind"] is None and info["conflict"] is True
+
+
+def test_put_with_unknown_offertype_triggers_dispute_and_blocks_fallback(monkeypatch):
+    bond = _item(98, days=5)
+    isin, day = bond["isin"], bond["offer_date"]
+    previous = offers.advise(bond, {"kind": "put"}, None)
+    prior_id = learning.save_idea(previous, "portfolio_alert")
+    monkeypatch.setattr(offers, "_get_json", lambda *a, **kw: _bondization([
+        [day, "Оферта"],
+        [day, "Оферта (новое написание)"],
+    ]))
+    fallback = []
+    monkeypatch.setattr(offers, "_moex_put_date", lambda *a: fallback.append("put") or {"kind": "put"})
+    info = offers.offer_info(isin, day)
+    assert info["kind"] is None and info["conflict"] is True
+    assert offers.run_offer_advisor([bond]) == 1
+    assert not fallback
+    assert f"{isin}:{day}" in (db.get_state(offers.DISPUTED_KEY) or {})
+    warning, = db.get_visible_cards()
+    assert warning["id"] != prior_id and warning["action"] == offers.STAGE_DISPUTED
+
+
+def test_offer_evidence_local_body_enforces_size_limit_and_handles_bad_gzip():
+    import gzip
+    import offer_evidence
+
+    huge_raw = b"A" * (offer_evidence._MAX_TEXT + 100)
+    assert offer_evidence.local_body(gzip.compress(huge_raw)) == ""
+    assert offer_evidence.local_body(b"X" * (offer_evidence._MAX_TEXT + 1)) == ""
+    assert offer_evidence.local_body(gzip.compress(b"ok")[:10]) == ""
+    assert offer_evidence.local_body(gzip.compress("норма".encode())) == "норма"
 
 
 def test_cancelled_and_redemption_skip_fallback_and_hide_prior(monkeypatch):

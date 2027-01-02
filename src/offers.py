@@ -88,7 +88,7 @@ def offer_info(isin: str, offer_date: str) -> dict[str, Any]:
                 if start and event <= start < date.fromisoformat(first["coupondate"]) else None)
     return {
         "kind": "put" if is_put else "call" if is_call else "non_put" if is_non_put else None,
-        "conflict": bool(offer_types & PUT_TYPES and offer_types & (CALL_TYPES | NON_PUT_TYPES)),
+        "conflict": bool((offer_types & PUT_TYPES) and (offer_types - PUT_TYPES)),
         "authoritative_absence": not matching and any(row.get("isin") == isin and _day(row.get("offerdate"))
                                                        for row in offers),
         "faceunit": offer.get("faceunit"),

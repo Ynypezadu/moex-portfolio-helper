@@ -835,33 +835,42 @@ def calculate_cashflows(
 
 
 def _last_listing_day(isin: str, today: date, *, secid: str | None = None) -> str | None:
-    """Дата окончания допуска, только если ISS явно закрыл все режимы этого выпуска."""
-    try:
-        key = secid or isin
-        if not re.fullmatch(r"[A-Z0-9._-]+", key):
-            return None
-        data = _get_json(f"{BASE_URL}/securities/{key}.json",
-                         params={"iss.meta": "off", "iss.only": "boards,description" if secid else "boards"},
-                         timeout=4.0, retries=1)
-        boards = _as_list(data["boards"])
-        if secid:
-            card = {r["name"]: r["value"] for r in _as_list(data["description"])}
-            if card.get("ISIN") != isin or card.get("SECID") != secid:
-                return None
-        if not any((secid or r.get("market") == "bonds") and r.get("is_primary") == 1 for r in boards):
-            return None
-        dates = []
-        for row in boards:
-            if row.get("secid") != key or row.get("is_traded") != 0:
-                return None
-            end = date.fromisoformat(row["listed_till"])
-            if end >= today:
-                return None
-            dates.append(end)
-        return max(dates).isoformat()
-    except Exception as exc:  # noqa: BLE001
-        print(f"[moex_client] не подтверждён срок обращения {isin}: {type(exc).__name__}")
+    """Дата окончания допуска, только если ISS явно закрыл все режимы этого выпуска.
+
+    Ошибки запроса и битого ответа ISS пробрасываются, чтобы вызывающий код не путал сбой с открытыми торгами.
+    """
+    key = secid or isin
+    if not re.fullmatch(r"[A-Z0-9._-]+", key):
         return None
+    data = _get_json(f"{BASE_URL}/securities/{key}.json",
+                     params={"iss.meta": "off", "iss.only": "boards,description" if secid else "boards"},
+                     timeout=4.0, retries=1)
+    if not isinstance(data, dict) or "boards" not in data:
+        raise MoexError(f"некорректный ответ boards для {key}")
+    boards = _as_list(data["boards"])
+    if secid:
+        if "description" not in data:
+            raise MoexError(f"некорректный ответ description для {key}")
+        card = {r["name"]: r["value"] for r in _as_list(data["description"])}
+        if card.get("ISIN") != isin or card.get("SECID") != secid:
+            return None
+    if not any((secid or r.get("market") == "bonds") and r.get("is_primary") == 1 for r in boards):
+        return None
+    dates = []
+    for row in boards:
+        if row.get("secid") != key or row.get("is_traded") != 0:
+            return None
+        raw_end = row.get("listed_till")
+        if not isinstance(raw_end, str) or not raw_end.strip():
+            return None
+        try:
+            end = date.fromisoformat(raw_end.strip()[:10])
+        except ValueError:
+            return None
+        if end >= today:
+            return None
+        dates.append(end)
+    return max(dates).isoformat()
 
 
 def enrich_portfolio(portfolio_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -909,7 +918,11 @@ def enrich_portfolio(portfolio_items: list[dict[str, Any]]) -> list[dict[str, An
         if (cache_key in cache and item.get("sec_type") in ("bond", "eurobond")
                 and (not ok or not item.get("live_price")) and re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", code)):
             if code not in listing_days and len(listing_days) < 4:
-                listing_days[code] = _last_listing_day(code, today)
+                try:
+                    listing_days[code] = _last_listing_day(code, today)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[moex_client] не подтверждён срок обращения {code}: {type(exc).__name__}")
+                    listing_days[code] = None
             if listing_days.get(code):
                 # Прежняя биржевая цена не должна перевешивать отчёт ВТБ.
                 item = dict(item, listing_ended=listing_days[code], live_price=None,

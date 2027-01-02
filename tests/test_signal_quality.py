@@ -203,6 +203,40 @@ def test_one_listing_failure_still_confirms_the_rest(tmp_path, monkeypatch):
     assert "RU000A0ZZZZ1" not in state["confirmed"]
 
 
+def test_real_last_listing_day_propagates_iss_error_in_refresh(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    import moex_client
+    import listing_decisions as listing
+
+    rows = [dict(isin=isin, quantity=1, name="Test", sec_type="bond", currency="RUB")
+            for isin in ("RU000A0ZZZZ1", "RU000A0ZZZZ2")]
+    db.save_portfolio(rows)
+    db.set_state(db.LISTING_KEY, {"pending": {
+        isin: {"from": "2026-12-01", "url": f"https://www.moex.com/n{i}"}
+        for i, isin in enumerate(("RU000A0ZZZZ1", "RU000A0ZZZZ2"), start=1)
+    }, "confirmed": {}})
+    response = SimpleNamespace(
+        content="<rss><channel><item><title>Другое</title><link>https://www.moex.com/n9</link></item></channel></rss>".encode(),
+        raise_for_status=lambda: None,
+    )
+    monkeypatch.setattr(listing.moex_client._HTTP_CLIENT, "get", lambda *a, **k: response)
+
+    def fake_get_json(url, **kw):
+        if "RU000A0ZZZZ1" in url:
+            raise moex_client.MoexError("net")
+        return {"boards": {"columns": ["secid", "market", "is_primary", "is_traded", "listed_till"],
+                           "data": [["RU000A0ZZZZ2", "bonds", 1, 0, "2026-12-02"]]}}
+
+    monkeypatch.setattr(moex_client, "_get_json", fake_get_json)
+    with pytest.raises(RuntimeError, match="RU000A0ZZZZ1"):
+        listing.refresh(date(2026, 12, 5))
+    state = db.get_state(db.LISTING_KEY)
+    assert "RU000A0ZZZZ2" in state["confirmed"]
+    assert "RU000A0ZZZZ1" in state["pending"]
+    assert "RU000A0ZZZZ1" not in state["confirmed"]
+
+
 def _mismatch(isin, exclude="20.12.2026", stop="21.12.2026"):
     return f"""<item><title>{listing.TITLE}</title><link>https://www.moex.com/n200</link>
     <encoded><![CDATA[<p>1. Исключить с торгового дня {exclude}: ISIN код {isin}</p>

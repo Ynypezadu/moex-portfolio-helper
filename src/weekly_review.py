@@ -182,6 +182,16 @@ def _portfolio_matcher(portfolio: list[dict[str, Any]] | None) -> re.Pattern[str
     return re.compile("|".join(parts), re.IGNORECASE)
 
 
+def _valid_iso_day(val: Any) -> str | None:
+    s = str(val or "").strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        return date.fromisoformat(s).isoformat()
+    except ValueError:
+        return None
+
+
 def _load_news(today: date, portfolio: list[dict[str, Any]] | None = None) -> tuple[list[str], str]:
     """Читает новости за 7 дней: отфильтрованные news_raw + раскрытия АЗИПИ."""
     since = (today - timedelta(days=NEWS_DAYS)).isoformat()
@@ -196,6 +206,7 @@ def _load_news(today: date, portfolio: list[dict[str, Any]] | None = None) -> tu
                 seen_raw: set[str] = set()
                 out_raw: list[str] = []
                 total_raw = 0
+                has_raw_lines = False
 
                 def _append_line(line: str) -> bool:
                     nonlocal total_raw
@@ -205,73 +216,83 @@ def _load_news(today: date, portfolio: list[dict[str, Any]] | None = None) -> tu
                     total_raw += len(line) + 1
                     return True
 
-                has_disc = rconn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='disclosures'"
-                ).fetchone()
-                if has_disc:
-                    disc_rows = rconn.execute(
-                        "SELECT msg_id, published, org, secid, title, tg_kind "
-                        "FROM disclosures "
-                        "WHERE substr(published, 1, 10) >= ? AND substr(published, 1, 10) <= ? "
-                        "  AND (holding = 1 OR interest = 1 OR tg_kind IS NOT NULL) "
-                        "ORDER BY holding DESC, msg_id DESC",
-                        (since, until),
-                    ).fetchall()
-                    for r in disc_rows:
-                        title_raw = (r["title"] or "").strip()
-                        title_norm = title_raw.lower().replace("ё", "е")
-                        if r["tg_kind"] is None and title_norm.startswith(_ROUTINE_DISCLOSURE_PREFIXES):
-                            continue
-                        key = _dedup_title_key(f"{r['org'] or ''} {title_raw}")
-                        if not key or key in seen_raw:
-                            continue
-                        seen_raw.add(key)
-                        day = str(r["published"] or "")[:10]
-                        tag = f"[{r['secid']}] " if r["secid"] else ""
-                        if not _append_line(f"d{r['msg_id']} | {day} | АЗИПИ | {tag}{r['org'] or ''}: {title_raw}"):
-                            break
+                try:
+                    has_disc = rconn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='disclosures'"
+                    ).fetchone()
+                    if has_disc:
+                        disc_rows = rconn.execute(
+                            "SELECT msg_id, published, org, secid, title, tg_kind "
+                            "FROM disclosures "
+                            "WHERE substr(published, 1, 10) >= ? AND substr(published, 1, 10) <= ? "
+                            "  AND (holding = 1 OR interest = 1 OR tg_kind IS NOT NULL) "
+                            "ORDER BY holding DESC, msg_id DESC",
+                            (since, until),
+                        ).fetchall()
+                        for r in disc_rows:
+                            title_raw = (r["title"] or "").strip()
+                            title_norm = title_raw.lower().replace("ё", "е")
+                            if r["tg_kind"] is None and title_norm.startswith(_ROUTINE_DISCLOSURE_PREFIXES):
+                                continue
+                            key = _dedup_title_key(f"{r['org'] or ''} {title_raw}")
+                            if not key or key in seen_raw:
+                                continue
+                            seen_raw.add(key)
+                            day = str(r["published"] or "")[:10]
+                            tag = f"[{r['secid']}] " if r["secid"] else ""
+                            if not _append_line(f"d{r['msg_id']} | {day} | АЗИПИ | {tag}{r['org'] or ''}: {title_raw}"):
+                                break
+                except sqlite3.Error as exc:
+                    print(f"[weekly_review] не удалось прочитать disclosures: {exc}")
 
-                has_tbl = rconn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='news_raw'"
-                ).fetchone()
-                if has_tbl:
-                    raw_rows = rconn.execute(
-                        "SELECT id, COALESCE(NULLIF(published, ''), first_seen_at) AS published, source, title "
-                        "FROM news_raw "
-                        "WHERE substr(COALESCE(NULLIF(published, ''), first_seen_at), 1, 10) >= ? "
-                        "  AND substr(COALESCE(NULLIF(published, ''), first_seen_at), 1, 10) <= ? "
-                        "ORDER BY id DESC",
-                        (since, until),
-                    ).fetchall()
-                    port_lines: list[str] = []
-                    other_lines: list[str] = []
-                    for r in raw_rows:
-                        source = (r["source"] or "").strip()
-                        if source in EXCLUDED_RAW_SOURCES:
-                            continue
-                        title_raw = (r["title"] or "").strip()
-                        title_norm = title_raw.lower().replace("ё", "е")
-                        is_port = bool(matcher and matcher.search(title_norm))
-                        if (
-                            not is_port
-                            and source not in _KEY_RAW_SOURCES
-                            and not _RAW_KEYWORDS_RE.search(title_norm)
-                        ):
-                            continue
-                        key = _dedup_title_key(title_raw)
-                        if not key or key in seen_raw:
-                            continue
-                        seen_raw.add(key)
-                        day = str(r["published"] or "")[:10]
-                        line = f"{r['id']} | {day} | {source} | {title_raw}"
-                        (port_lines if is_port else other_lines).append(line)
-                    for line in port_lines + other_lines:
-                        if not _append_line(line):
-                            break
+                try:
+                    has_tbl = rconn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='news_raw'"
+                    ).fetchone()
+                    if has_tbl:
+                        raw_rows = rconn.execute(
+                            "SELECT id, published, first_seen_at, source, title "
+                            "FROM news_raw "
+                            "WHERE first_seen_at >= ? "
+                            "   OR (published IS NOT NULL AND published != '' AND published >= ?) "
+                            "ORDER BY id DESC",
+                            (since, since),
+                        ).fetchall()
+                        port_lines: list[str] = []
+                        other_lines: list[str] = []
+                        for r in raw_rows:
+                            day = _valid_iso_day(r["published"]) or _valid_iso_day(r["first_seen_at"])
+                            if not day or day < since or day > until:
+                                continue
+                            source = (r["source"] or "").strip()
+                            if source in EXCLUDED_RAW_SOURCES:
+                                continue
+                            title_raw = (r["title"] or "").strip()
+                            title_norm = title_raw.lower().replace("ё", "е")
+                            is_port = bool(matcher and matcher.search(title_norm))
+                            if (
+                                not is_port
+                                and source not in _KEY_RAW_SOURCES
+                                and not _RAW_KEYWORDS_RE.search(title_norm)
+                            ):
+                                continue
+                            key = _dedup_title_key(title_raw)
+                            if not key or key in seen_raw:
+                                continue
+                            seen_raw.add(key)
+                            line = f"{r['id']} | {day} | {source} | {title_raw}"
+                            (port_lines if is_port else other_lines).append(line)
+                        for line in port_lines + other_lines:
+                            if not _append_line(line):
+                                break
+                            has_raw_lines = True
+                except sqlite3.Error as exc:
+                    print(f"[weekly_review] не удалось прочитать news_raw: {exc}")
+
                 if out_raw:
-                    return out_raw, "news_raw"
+                    return out_raw, ("news_raw" if has_raw_lines else "disclosures")
         except sqlite3.Error as exc:
-            print(f"[weekly_review] не удалось прочитать news_raw: {exc}")
+            print(f"[weekly_review] не удалось открыть сырую базу новостей: {exc}")
 
     return [], "none"
 
