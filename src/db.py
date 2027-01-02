@@ -3606,27 +3606,6 @@ def save_raw_news(items: list[dict[str, Any]], db_path: Path | str | None = None
         return inserted
 
 
-def get_news_form_keys(db_path: Path | str | None = None) -> set[str]:
-    path = Path(db_path) if db_path else DB_PATH
-    with get_conn(path) as conn:
-        return {r[0] for r in conn.execute("SELECT news_key FROM news_forms")}
-
-
-def save_news_form(form: dict[str, Any], db_path: Path | str | None = None) -> int:
-    """Сохраняет анкету. Возвращает 1, если новость новая, иначе 0."""
-    path = Path(db_path) if db_path else DB_PATH
-    fields = ("news_key", "source", "title", "body", "link", "published", "kind", "event", "area",
-              "who", "direct", "indirect", "effect", "bond_issuer", "llm_model")
-    with get_conn(path) as conn:
-        cur = conn.execute(
-            f"INSERT OR IGNORE INTO news_forms ({', '.join(fields)}, created_at) "
-            f"VALUES ({', '.join('?' * len(fields))}, ?)",
-            (*(form.get(f) for f in fields), _now()),
-        )
-        conn.commit()
-        return cur.rowcount
-
-
 def _sync_backup_directory(directory: Path) -> None:
     fd = os.open(directory, os.O_RDONLY)
     try:

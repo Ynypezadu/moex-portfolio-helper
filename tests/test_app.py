@@ -1458,38 +1458,6 @@ def test_llm_sample_truncates_long_text():
     assert row["truncated"] == 1 and len(row["user"]) == db.LLM_SAMPLE_MAX_CHARS and row["response"] is None
 
 
-def test_news_form_row_cleans_values():
-    import news_forms
-    item = {"title": "<b>Прибыль</b> Норникеля  выросла", "description": "<p>Текст &amp; цифры</p>", "source": "Финам", "link": "u", "published": "2026-11-01T10:00:00+03:00"}
-    form = {"kind": "странное", "event": "отчётность", "area": "что-то", "who": "Норникель", "direct": ["gmkn", "VK"],
-            "indirect": [{"ticker": "RUAL", "why": "цепочка"}, {"ticker": "НЕТ", "why": "x"}, "мусор"], "effect": "отлично"}
-    row = news_forms.build_row(item, form, {"GMKN", "RUAL"}, {"НОРНИКЕЛЬ": "Норникель БО"})
-    assert row["title"] == "Прибыль Норникеля выросла" and row["body"] == "Текст & цифры"
-    assert row["kind"] == "новость" and row["event"] == "отчётность" and row["area"] == "другое" and row["effect"] == "непонятно"
-    assert row["direct"] == '["GMKN"]' and "НЕТ" not in row["indirect"] and "RUAL" in row["indirect"]
-    assert row["bond_issuer"] == "Норникель БО"
-
-
-def test_news_forms_collect_skips_seen_and_retries_failed_batch(monkeypatch):
-    import news_forms
-    news = [{"title": f"Новость анкеты {i}", "description": "т", "source": "Финам"} for i in range(news_forms.BATCH + 5)]
-    monkeypatch.setattr(news_forms, "_llm_available", lambda: True)
-    monkeypatch.setattr(news_forms, "fetch_russian_market_news", lambda limit: news)
-    monkeypatch.setattr(news_forms, "known_tickers", set)
-    calls = {"n": 0}
-    def fake(system, user, model, temperature=0.0):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            return None  # вторая пачка не ответила
-        count = user.count("[Финам]")
-        return [{"n": i, "kind": "новость", "event": "прочее", "area": "другое"} for i in range(1, count + 1)]
-    monkeypatch.setattr(news_forms, "_call_llm_json", fake)
-    assert news_forms.collect() == news_forms.BATCH
-    assert news_forms.collect() == 5   # уже сохранённые не размечаются заново, сбойные — да
-    assert calls["n"] == 3
-    assert news_forms.collect() == 0 and calls["n"] == 3
-
-
 def test_idea_is_linked_to_its_news():
     import json, agent_brain, learning
     from news_radar import news_key
@@ -1997,12 +1965,6 @@ def test_security_info_exact_only(monkeypatch):
     assert moex_client.get_security_info("SBERP", exact_only=True)["secid"] == "SBERP"
 
 
-def test_news_form_who_list_is_text():
-    import news_forms
-    assert news_forms._as_text(["Газпром", "Новатэк"]) == "Газпром, Новатэк"
-    assert news_forms._as_text(None) is None and news_forms._as_text("ВТБ") == "ВТБ"
-
-
 def test_evaluate_waits_when_dividends_never_loaded(monkeypatch):
     """Сайт дивидендов не ответил ни разу — акцию не оцениваем (иначе навсегда без дивидендов)."""
     import learning
@@ -2129,7 +2091,7 @@ def test_disclosure_feed_stops_when_site_asks(monkeypatch):
 
 
 def test_dossier_builds_case_from_own_data(monkeypatch):
-    """Дело эмитента: дивиденды, цена за год, тревога разведки, раскрытия, анкеты новостей, прошлые идеи —
+    """Дело эмитента: дивиденды, цена за год, тревога разведки, раскрытия, новости news_raw, прошлые идеи —
     только из прошлого и без сети; сбой одной части не ломает остальное."""
     import gzip
     import sqlite3
@@ -2147,7 +2109,6 @@ def test_dossier_builds_case_from_own_data(monkeypatch):
     ])
     monkeypatch.setattr(df, "_iss_inn", lambda code: (_ for _ in ()).throw(AssertionError("сеть")))
     with db.get_conn() as c:
-        c.execute("DELETE FROM news_forms WHERE news_key IN ('k1', 'k2', 'k3')")
         c.execute("DELETE FROM sent_ideas WHERE ticker_or_isin = 'TSTN'")
         c.execute("DELETE FROM portfolio")
         c.execute("INSERT INTO portfolio (isin, name, sec_type, quantity, currency, secid, live_price) "
@@ -2159,15 +2120,17 @@ def test_dossier_builds_case_from_own_data(monkeypatch):
                   "'Суд арестовал счета', ?)", (now.isoformat(),))
         c.execute("INSERT INTO issuer_reports (issuer, severity, summary, created_at) VALUES ('ТЕСТНЕФТЬ', 'info', "
                   "'Ничего нового', ?)", (now.isoformat(),))
-        c.execute("INSERT INTO news_forms (news_key, title, who, event, created_at, published) VALUES "
-                  "('k1', 'Тестнефть увеличила добычу', 'Тестнефть', 'операционные', ?, ?)", (now.isoformat(), now.isoformat()))
-        c.execute("INSERT INTO news_forms (news_key, title, who, event, created_at, published) VALUES "
-                  "('k2', 'Тестнефтяные сбережения граждан выросли', 'Правительство', 'макро', ?, ?)", (now.isoformat(), now.isoformat()))
-        c.execute("INSERT INTO news_forms (news_key, title, who, event, created_at, published) VALUES "
-                  "('k3', 'Аналитики ждут роста Тестнефти', 'Тестнефть', 'прогноз аналитика', ?, ?)", (now.isoformat(), now.isoformat()))
         c.execute("INSERT INTO sent_ideas (ticker_or_isin, source_type, isin, secid, in_stats, excess_pct, evaluated_at) "
                   "VALUES ('TSTN', 'market_idea', 'RU000DOSS001', 'TSTN', 1, -2.0, ?)", (now.isoformat(),))
         c.execute("INSERT INTO sent_ideas (ticker_or_isin, source_type, isin, in_stats) VALUES ('TSTN', 'market_idea', NULL, 1)")
+    db.save_raw_news([
+        {"source": "Интерфакс", "title": "Тестнефть увеличила добычу", "link": "https://example.com/k1",
+         "published": now.isoformat(), "description": "добыча"},
+        {"source": "Интерфакс", "title": "Тестнефтяные сбережения граждан выросли", "link": "https://example.com/k2",
+         "published": now.isoformat(), "description": "сбережения"},
+        {"source": "Интерфакс", "title": "Аналитики ждут роста Тестнефти", "link": "https://example.com/k3",
+         "published": now.isoformat(), "description": "прогноз"},
+    ])
     with sqlite3.connect(db.raw_news_path()) as c:
         c.executescript(df._SCHEMA)
         c.execute("INSERT OR REPLACE INTO issuer_inn VALUES ('TSTN', '7700000001', ?)", (now.isoformat(),))
@@ -2223,7 +2186,6 @@ def test_dossier_builds_case_from_own_data(monkeypatch):
     prompt = agent_brain._build_health_prompt(db.get_portfolio(), [], [], {})
     assert "=== Дела эмитентов" in prompt and "Тестнефть ао (TSTN)" in prompt
     with db.get_conn() as c:
-        c.execute("DELETE FROM news_forms WHERE news_key IN ('k1', 'k2', 'k3')")
         c.execute("DELETE FROM sent_ideas WHERE ticker_or_isin = 'TSTN'")
         c.execute("DELETE FROM portfolio")
 

@@ -1,7 +1,8 @@
 """Тесты dossier.py: TTL словаря неудачных сетевых запросов `_net_failed` (Carbon P1.3, п.7)."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -190,5 +191,96 @@ def test_girbo_wc_gap_skips_non_dict_type_corrections(tmp_path):
     }), encoding="utf-8")
     res = dossier.girbo_wc_gap({"inn": inn}, date(2026, 12, 3), girbo_dir=tmp_path)
     assert res is not None and res[0] == 2025 and res[1] == pytest.approx(45.0)
+
+
+def test_news_lines_empty_without_raw_db_or_news_raw_table():
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    item = {"name": "Сбербанк", "secid": "SBER", "sec_type": "stock"}
+    missing = db.raw_news_path().with_name("missing_news_raw.db")
+    assert not missing.exists()
+    assert dossier.news_lines(item, now, raw_path=missing) == []
+
+    empty = db.raw_news_path()
+    sqlite3.connect(empty).close()
+    assert empty.exists()
+    assert dossier.news_lines(item, now, raw_path=empty) == []
+
+
+def test_news_lines_filters_excluded_sources_and_avoids_substring_matches():
+    now = datetime.now(timezone.utc)
+    item = {"name": "Тестнефть ао", "secid": "TSTN", "sec_type": "stock"}
+    db.save_raw_news([
+        {"source": "Интерфакс", "title": "Тестнефть увеличила добычу", "link": "https://example.com/ok",
+         "published": now.isoformat(), "description": "ok"},
+        {"source": "ТАСС", "title": "Тестнефть увеличила добычу по данным ТАСС", "link": "https://example.com/tass",
+         "published": now.isoformat(), "description": "шум"},
+        {"source": "Интерфакс", "title": "Тестнефтяные сбережения граждан выросли", "link": "https://example.com/sub",
+         "published": now.isoformat(), "description": "подстрока"},
+        {"source": "Интерфакс", "title": "Сбережения граждан выросли", "link": "https://example.com/sber",
+         "published": now.isoformat(), "description": "сбер"},
+    ])
+    lines = dossier.news_lines(item, now)
+    text = "\n".join(lines)
+    assert "Тестнефть увеличила добычу" in text
+    assert "ТАСС" not in text and "по данным ТАСС" not in text
+    assert "сбережения" not in text and "Тестнефтяные" not in text
+
+    sber = dossier.news_lines({"name": "Сбербанк", "secid": "SBER", "sec_type": "stock"}, now)
+    assert sber == []
+
+
+def test_news_lines_aliases_stems_short_secid_and_analyst_filter():
+    now = datetime.now(timezone.utc)
+    db.save_raw_news([
+        {"source": "Интерфакс", "title": "Банковская система выросла", "link": "https://example.com/sys1",
+         "published": now.isoformat(), "description": "noise"},
+        {"source": "Интерфакс", "title": "АФК Система опубликовала отчёт", "link": "https://example.com/sys2",
+         "published": now.isoformat(), "description": "ok"},
+        {"source": "Интерфакс", "title": "Новые тарифы вступили в силу", "link": "https://example.com/nt1",
+         "published": now.isoformat(), "description": "noise"},
+        {"source": "Интерфакс", "title": "Новые технологии разместили выпуск", "link": "https://example.com/nt2",
+         "published": now.isoformat(), "description": "ok"},
+        {"source": "Интерфакс", "title": "Прибыль Сбербанка выросла", "link": "https://example.com/sb1",
+         "published": now.isoformat(), "description": "ok"},
+        {"source": "Интерфакс", "title": "Сбережения граждан выросли", "link": "https://example.com/sb2",
+         "published": now.isoformat(), "description": "noise"},
+        {"source": "Интерфакс", "title": "Норникель объявил дивиденды", "link": "https://example.com/gmkn",
+         "published": now.isoformat(), "description": "ok"},
+        {"source": "Интерфакс", "title": "Торги в режиме T+1", "link": "https://example.com/t1",
+         "published": now.isoformat(), "description": "noise"},
+        {"source": "Интерфакс", "title": "Аналитики ждут роста Тестнефти", "link": "https://example.com/an1",
+         "published": now.isoformat(), "description": "forecast"},
+        {"source": "Интерфакс", "title": "Аналитик ждёт роста Тестнефти", "link": "https://example.com/an1s",
+         "published": now.isoformat(), "description": "forecast-singular"},
+        {"source": "Интерфакс", "title": "Аналитики АКРА понизили рейтинг Тестнефть", "link": "https://example.com/an2",
+         "published": now.isoformat(), "description": "rating"},
+        {"source": "Интерфакс", "title": "Акции SBER выросли на торгах", "link": "https://example.com/sber-ticker",
+         "published": now.isoformat(), "description": "ticker-fallback"},
+    ])
+
+    sistema = "\n".join(dossier.news_lines({"name": "Система БО", "sec_type": "bond"}, now))
+    assert "АФК Система опубликовала отчёт" in sistema
+    assert "Банковская система выросла" not in sistema
+
+    nt = "\n".join(dossier.news_lines({"name": "Новые технологии", "sec_type": "bond"}, now))
+    assert "Новые технологии разместили выпуск" in nt
+    assert "Новые тарифы вступили в силу" not in nt
+
+    sber = "\n".join(dossier.news_lines({"name": "Сбербанк", "secid": "SBER", "sec_type": "stock"}, now))
+    assert "Прибыль Сбербанка выросла" in sber
+    assert "Сбережения граждан выросли" not in sber
+
+    sber_pao = "\n".join(dossier.news_lines({"name": "ПАО Сбербанк", "secid": "SBER", "sec_type": "stock"}, now))
+    assert "Акции SBER выросли на торгах" in sber_pao
+
+    gmkn = "\n".join(dossier.news_lines({"name": "ГМКНорНик", "secid": "GMKN", "sec_type": "stock"}, now))
+    assert "Норникель объявил дивиденды" in gmkn
+
+    tstn = "\n".join(dossier.news_lines({"name": "Тестнефть ао", "secid": "T", "sec_type": "stock"}, now))
+    assert "Торги в режиме T+1" not in tstn
+    assert "Аналитики ждут роста Тестнефти" not in tstn
+    assert "Аналитик ждёт роста Тестнефти" not in tstn
+    assert "Аналитики АКРА понизили рейтинг Тестнефть" in tstn
+
 
 

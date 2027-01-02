@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -438,28 +439,33 @@ def test_n11_news_key_and_dedupe_do_not_merge_different_dates():
 
 def test_n11_dossier_news_lines_preserves_same_title_on_different_dates_and_handles_bad_date(isolated_db):
     now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
-    # Две анкеты с одинаковым заголовком в разные даты + дубль из другого источника в ту же дату + битая дата published
-    rows = [
-        ("k1", "РБК", "Сбербанк отчитался по РСБУ", "Сбербанк", "отчётность", "2026-12-10T10:00:00+03:00", "2026-12-10T10:05:00+00:00"),
-        ("k2", "Интерфакс", "Сбербанк отчитался по РСБУ", "Сбербанк", "отчётность", "2026-12-10T11:00:00+03:00", "2026-12-10T11:05:00+00:00"),
-        ("k3", "РБК", "Сбербанк отчитался по РСБУ", "Сбербанк", "отчётность", "2026-11-10T10:00:00+03:00", "2026-11-10T10:05:00+00:00"),
-        ("k4", "Ведомости", "Сбербанк утвердил дивидендную политику", "Сбербанк", "дивиденды", "bad-date", "2026-12-01T09:00:00+00:00"),
-    ]
-    with db.get_conn() as conn:
-        for nk, src, title, who, ev, pub, created in rows:
-            conn.execute(
-                "INSERT INTO news_forms (news_key, source, title, who, event, published, created_at) VALUES (?,?,?,?,?,?,?)",
-                (nk, src, title, who, ev, pub, created),
-            )
+    _, raw_path = isolated_db
+    # Одинаковый заголовок в разные даты + дубль из другого источника в ту же дату + битый published
+    db.save_raw_news([
+        {"source": "РБК", "title": "Сбербанк отчитался по РСБУ", "link": "https://example.com/k1",
+         "published": "2026-12-10T10:00:00+03:00", "description": "a"},
+        {"source": "Интерфакс", "title": "Сбербанк отчитался по РСБУ", "link": "https://example.com/k2",
+         "published": "2026-12-10T11:00:00+03:00", "description": "b"},
+        {"source": "РБК", "title": "Сбербанк отчитался по РСБУ", "link": "https://example.com/k3",
+         "published": "2026-11-10T10:00:00+03:00", "description": "c"},
+        {"source": "Ведомости", "title": "Сбербанк утвердил дивидендную политику", "link": "https://example.com/k4",
+         "published": "bad-date", "description": "d"},
+    ], raw_path)
+    with sqlite3.connect(raw_path) as conn:
+        conn.execute(
+            "UPDATE news_raw SET first_seen_at = ? WHERE title = ?",
+            ("2026-12-01T09:00:00+00:00", "Сбербанк утвердил дивидендную политику"),
+        )
         conn.commit()
 
-    lines = dossier.news_lines({"name": "Сбербанк", "secid": "SBER", "sec_type": "stock"}, now)
+    lines = dossier.news_lines({"name": "Сбербанк", "secid": "SBER", "sec_type": "stock"}, now, raw_path=raw_path)
     assert len(lines) == 1
     text = lines[0]
+    assert text.startswith("Новости: ")
     assert "10.12 Сбербанк отчитался по РСБУ" in text
     assert "10.11 Сбербанк отчитался по РСБУ" in text
     assert text.count("Сбербанк отчитался по РСБУ") == 2  # дубль 10.12 убран, а событие 10.11 сохранено
-    assert "01.12 Сбербанк утвердил дивидендную политику" in text  # битый published откатился к created_at
+    assert "01.12 Сбербанк утвердил дивидендную политику" in text  # битый published откатился к first_seen_at
 
 
 def test_same_instant_across_timezones():

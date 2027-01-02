@@ -65,24 +65,24 @@ def _seed_portfolio():
     ])
 
 
-def _seed_news_form(title: str = "Сбербанк отчитался по РСБУ", published: str = "2026-11-20", **kw: Any):
-    db.save_news_form({
-        "news_key": f"k_{title}_{published}",
+def _seed_raw_news(title: str = "Сбербанк отчитался по РСБУ", published: str = "2026-11-20", **kw: Any):
+    pub = published if "T" in published else f"{published}T10:00:00+03:00"
+    db.save_raw_news([{
         "source": kw.get("source", "Интерфакс"),
         "title": title,
-        "body": "Текст",
-        "link": "https://example.com",
-        "published": published,
-        "kind": kw.get("kind", "новость"),
-        "event": kw.get("event", "отчётность"),
-        "area": kw.get("area", "банки и финансы"),
-        "who": kw.get("who", "Сбербанк"),
-        "direct": "[]",
-        "indirect": "[]",
-        "effect": "непонятно",
-        "bond_issuer": None,
-        "llm_model": "deepseek-v4-flash",
-    })
+        "link": kw.get("link", f"https://example.com/{title}/{published}"),
+        "published": pub,
+        "description": kw.get("description", "Текст"),
+    }])
+
+
+def _raw_news_id(title: str) -> str:
+    with sqlite3.connect(db.raw_news_path()) as conn:
+        row = conn.execute(
+            "SELECT id FROM news_raw WHERE title = ? ORDER BY id DESC LIMIT 1",
+            (title,),
+        ).fetchone()
+    return str(row[0])
 
 
 def test_parse_facts_computes_in_portfolio_by_code_and_filters_noise():
@@ -386,7 +386,7 @@ def test_parse_dates_filters_vague_past_and_beyond_95_days():
 
 def test_run_full_flow_saves_review_quiet_ideas_and_backlog(tmp_path, monkeypatch):
     _seed_portfolio()
-    _seed_news_form("ЛУКОЙЛ просит продлить лицензию OFAC", published="2026-11-21", who="ЛУКОЙЛ")
+    _seed_raw_news("ЛУКОЙЛ просит продлить лицензию OFAC", published="2026-11-21")
     kpath = tmp_path / "knowledge.json"
     kpath.write_text(json.dumps({
         "research": [{"hypothesis": "Закрытие дивидендного гэпа", "conclusion": "не работает"}],
@@ -394,11 +394,7 @@ def test_run_full_flow_saves_review_quiet_ideas_and_backlog(tmp_path, monkeypatc
     }, ensure_ascii=False), encoding="utf-8")
 
     captured_prompt: dict[str, str] = {}
-    with db.get_conn() as conn:
-        news_id = str(conn.execute(
-            "SELECT id FROM news_forms WHERE title = ? ORDER BY id DESC LIMIT 1",
-            ("ЛУКОЙЛ просит продлить лицензию OFAC",),
-        ).fetchone()[0])
+    news_id = _raw_news_id("ЛУКОЙЛ просит продлить лицензию OFAC")
     llm_payload = {
         "facts": [
             {"category": "санкции", "importance": "важно", "issuer": "ЛУКОЙЛ", "ticker": "LKOH", "summary": "Продление лицензии.", "in_portfolio": True, "ids": [news_id]},
@@ -434,7 +430,7 @@ def test_run_full_flow_saves_review_quiet_ideas_and_backlog(tmp_path, monkeypatc
     monkeypatch.setattr(learning, "signal_status", lambda signal: learning.STATUS_WORKS)
     res = wr.run(MONDAY, knowledge_path=kpath, resolve_fn=fake_resolve)
     assert res["status"] == "ok"
-    assert res["news_source"] == "news_forms"
+    assert res["news_source"] == "news_raw"
     assert res["facts"] == 2
     assert res["dates"] == 1
     assert res["ideas_saved"] == 0
@@ -484,12 +480,12 @@ def test_safe_exit_on_empty_news_budget_limit_and_llm_failure(monkeypatch):
     # Среда — не день запуска
     assert wr.run(WEDNESDAY)["status"] == "not_run_day"
 
-    # Нет новостей ни в news_forms, ни в news_raw -> безопасный выход без LLM
+    # Нет новостей в news_raw и раскрытиях -> безопасный выход без LLM
     monkeypatch.setattr(agent_brain, "_call_llm_json_ex", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no llm")))
     assert wr.run(MONDAY)["status"] == "no_news"
 
     # Лимит LLM превышен -> безопасный выход
-    _seed_news_form("Новость", published="2026-11-22")
+    _seed_raw_news("ЦБ сохранил ключевую ставку", published="2026-11-22")
     monkeypatch.setattr(llm_usage, "budget_exceeded", lambda *a, **k: True)
     assert wr.run(MONDAY)["status"] == "budget_exceeded"
     assert not db.has_weekly_review("2026-11-23")
@@ -511,7 +507,7 @@ def test_safe_exit_on_empty_news_budget_limit_and_llm_failure(monkeypatch):
     assert db.has_weekly_review("2026-11-23")
 
 
-def test_fallback_to_news_raw_when_news_forms_empty(monkeypatch):
+def test_weekly_review_reads_news_raw(monkeypatch):
     db.save_raw_news([{
         "source": "Ведомости",
         "title": "ЦБ обсуждает новые правила для облигаций",
@@ -666,12 +662,8 @@ def test_db_helpers_without_prior_init_and_malformed_json(tmp_path):
 
 
 def test_weekly_review_rolls_back_review_and_backlog_then_retries_tuesday(tmp_path, monkeypatch):
-    _seed_news_form("Событие", published="2026-11-21")
-    with db.get_conn() as conn:
-        news_id = str(conn.execute(
-            "SELECT id FROM news_forms WHERE title = ? ORDER BY id DESC LIMIT 1",
-            ("Событие",),
-        ).fetchone()[0])
+    _seed_raw_news("Сбербанк: событие суда", published="2026-11-21")
+    news_id = _raw_news_id("Сбербанк: событие суда")
     db.save_build_backlog_items("2026-11-16", [{"title": "Уже в бэклоге"}], today=MONDAY - timedelta(days=7))
     monkeypatch.setattr(agent_brain, "_call_llm_json_ex", lambda *a, **k: {
         "status": "ok", "model": "deepseek-v4-pro",
@@ -702,7 +694,7 @@ def test_weekly_review_rolls_back_review_and_backlog_then_retries_tuesday(tmp_pa
 def test_weekly_review_idempotent_on_post_save_failure_closed_cap_and_tainted(tmp_path, monkeypatch):
     import default_risk as dr
     _seed_portfolio()
-    _seed_news_form("ЕвроТранс попал под иск", published="2026-11-21", who="ЕвроТранс")
+    _seed_raw_news("ЕвроТранс попал под иск", published="2026-11-21")
 
     # 1. Облигация получает benchmark='RGBITR'
     ideas_bond = wr._process_server_ideas(

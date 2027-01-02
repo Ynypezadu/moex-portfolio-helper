@@ -3,7 +3,6 @@ import pytest
 
 import agent_brain
 import learning
-import news_forms
 
 
 def _idea(**kw):
@@ -63,7 +62,3 @@ def test_health_saves_llm_advice_quietly_and_keeps_fallback(monkeypatch, status,
     out = agent_brain.analyze_portfolio_health()
     assert len(saved) == 1 and saved[0]["signal_type"] == "llm_portfolio"
     assert [a["signal_type"] for a in out["advice"]] == ["bond_credit_stress"]
-
-
-def test_news_forms_no_geopolitics_pool():
-    assert not hasattr(news_forms, "fetch_geopolitics_and_macro")

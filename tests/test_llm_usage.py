@@ -10,7 +10,6 @@ import agent_brain
 import db
 import disclosure_feed
 import llm_usage
-import news_forms
 import scout
 import vtb_parser
 import weekly_thesis
@@ -77,15 +76,12 @@ def test_modules_skip_gracefully_when_budget_exceeded(monkeypatch):
     monkeypatch.setattr(agent_brain, "_client", boom)
     monkeypatch.setattr(scout, "_llm_available", lambda *args: True)
     monkeypatch.setattr(scout, "_call_llm_json", boom)
-    monkeypatch.setattr(news_forms, "_llm_available", lambda: True)
-    monkeypatch.setattr(news_forms, "_call_llm_json", boom)
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
     assert vtb_parser._llm_map_columns(("Бумага", "Кол-во")) == {}
 
     assert scout.run_scout([{"isin": "RU1", "name": "Тест", "sec_type": "bond", "value_rub": 1000}], force=True) == 0
     assert scout.check_issuer("Тест") is None
-    assert news_forms.collect() == 0
     assert disclosure_feed._plain("Орг", "Бумага", "облигация", "сделка", "Заголовок", "Текст") is None
 
     monkeypatch.setenv("WEEKLY_THESIS_MODE", "live")

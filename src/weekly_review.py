@@ -2,7 +2,7 @@
 
 Раз в неделю (понедельник, повтор во вторник при отсутствии записи) читает бесплатные
 сырые новости `news_raw` (без общеполитического шума) + раскрытия АЗИПИ за 7 дней
-(с безопасным fallback на старые `news_forms`) и портфель, извлекает:
+и портфель, извлекает:
   1. Существенные факты недели (принадлежность к портфелю считает КОД по db.get_portfolio());
   2. Точные будущие даты (YYYY-MM-DD, <= 95 дней).
 Генерация рыночных прогнозов и бэклога разработки отключена 05.12.2026.
@@ -183,7 +183,7 @@ def _portfolio_matcher(portfolio: list[dict[str, Any]] | None) -> re.Pattern[str
 
 
 def _load_news(today: date, portfolio: list[dict[str, Any]] | None = None) -> tuple[list[str], str]:
-    """Читает новости за 7 дней: сначала отфильтрованные news_raw + АЗИПИ, fallback на news_forms."""
+    """Читает новости за 7 дней: отфильтрованные news_raw + раскрытия АЗИПИ."""
     since = (today - timedelta(days=NEWS_DAYS)).isoformat()
     until = today.isoformat()
     matcher = _portfolio_matcher(portfolio)
@@ -272,50 +272,6 @@ def _load_news(today: date, portfolio: list[dict[str, Any]] | None = None) -> tu
                     return out_raw, "news_raw"
         except sqlite3.Error as exc:
             print(f"[weekly_review] не удалось прочитать news_raw: {exc}")
-
-    with db.get_conn() as conn:
-        rows = conn.execute(
-            "SELECT id, published, created_at, source, title, kind, event, who, direct "
-            "FROM news_forms "
-            "WHERE substr(COALESCE(NULLIF(published, ''), created_at), 1, 10) >= ? "
-            "  AND substr(COALESCE(NULLIF(published, ''), created_at), 1, 10) <= ? "
-            "ORDER BY id",
-            (since, until),
-        ).fetchall()
-
-    if rows:
-        seen: set[str] = set()
-        kept: list[Any] = []
-        for r in rows:
-            key = _dedup_title_key(r["title"])
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            kept.append(r)
-
-        def fmt_form(r: Any) -> str:
-            day = str(r["published"] or r["created_at"] or "")[:10]
-            return (
-                f"{r['id']} | {day} | {r['source'] or ''} | {(r['title'] or '').strip()} | "
-                f"{r['kind'] or ''}/{r['event'] or ''}/{r['who'] or ''} | {r['direct'] or '[]'}"
-            )
-
-        lines = [fmt_form(r) for r in kept]
-        if sum(len(x) + 1 for x in lines) > MAX_NEWS_CHARS:
-            trimmed = [
-                r for r in kept
-                if (r["who"] or "").strip() and (r["kind"] or "") != "прочее" and (r["event"] or "") != "прочее"
-            ]
-            lines = [fmt_form(r) for r in trimmed]
-        out: list[str] = []
-        total = 0
-        for line in lines:
-            if total + len(line) + 1 > MAX_NEWS_CHARS:
-                break
-            out.append(line)
-            total += len(line) + 1
-        if out:
-            return out, "news_forms"
 
     return [], "none"
 

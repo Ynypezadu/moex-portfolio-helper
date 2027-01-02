@@ -1,7 +1,7 @@
 """«Дело» эмитента: 5–10 строк о прошлом компании из того, что агент уже собрал.
 
 Источники только свои, без нейросети: дивиденды (кэш dohod.ru), цена за год (daily_bars), тревоги разведки
-(issuer_reports), официальные раскрытия (лента АЗИПИ), анкеты новостей (news_forms) и прошлые идеи агента
+(issuer_reports), официальные раскрытия (лента АЗИПИ), сырые новости (news_raw) и прошлые идеи агента
 с их итогом (sent_ideas). Всё строго из прошлого — подглядывания в будущее нет.
 
 Дело показывается нейросети при второй проверке идеи и в советах по портфелю, а пользователю — коротко
@@ -22,14 +22,20 @@ from typing import Any
 import db
 
 MAX_LINES = 10
-FORMS_DAYS = 90        # анкеты новостей за столько дней
+FORMS_DAYS = 90        # сырые новости news_raw за столько дней
 SCOUT_DAYS = 90        # тревоги разведки
 DISCLOSURE_DAYS = 60   # раскрытия
 STALE_BAR_DAYS = 10    # последняя свеча старше — строку цены не показываем
-_SKIP_EVENTS_EXTRA = {"прогноз аналитика"}  # чужой прогноз — не история компании
+_ANALYST_FORECAST_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яЁё0-9])("
+    r"аналитик\w*\s+(?:ждут|жд[её]т|ожида(?:ют|ет)|прогнозир\w*|повысил\w*\s+целев\w*|понизил\w*\s+целев\w*"
+    r"|рекоменд\w*|оценил\w*\s+потенциал|назвал\w*\s+целев\w*|дал\w*\s+прогноз|предрек\w*)"
+    r"|прогноз\w*\s+аналитик\w*"
+    r")",
+    re.IGNORECASE,
+)  # чужой прогноз — не история компании
 _net_failed: dict[str, date] = {}           # неудачные сетевые запросы — не повторять в тот же день
 NET_FAILED_TTL_DAYS = 2                     # сколько дней отметка о сбое занимает память
-_SKIP_FORM_EVENTS = {"прочее"}
 
 
 def _prune_net_failed(today: date) -> None:
@@ -42,11 +48,6 @@ def _prune_net_failed(today: date) -> None:
 def _aliases(name: str | None) -> list[str]:
     from agent_brain import issuer_aliases  # здесь: agent_brain сам импортирует dossier
     return issuer_aliases(name)
-
-
-def _mentions(alias: str, text: str, words: set[str]) -> bool:
-    from agent_brain import _mentions as m
-    return m(alias, text, words)
 
 
 def _num(x: float) -> str:
@@ -248,31 +249,80 @@ def disclosure_lines(item: dict[str, Any], now: datetime, raw_path: Any = None,
     return ["Раскрытия за 2 мес.: " + "; ".join(titles[:3]) + "."]
 
 
-def news_lines(item: dict[str, Any], now: datetime, db_path: Any = None) -> list[str]:
-    keys = _aliases(item.get("name"))
+def _news_match_keys(item: dict[str, Any]) -> list[str]:
+    """Алиасы эмитента, тикер от 3 символов и полное «СБЕРБАНК» для целого слова/основы в заголовке."""
+    keys = [k.upper().replace("Ё", "Е") for k in _aliases(item.get("name")) if k]
+    secid = str(item.get("secid") or "").strip().upper().replace("Ё", "Е")
+    if len(secid) >= 3 and secid not in keys:
+        keys.append(secid)
+    # issuer_aliases("Сбербанк") даёт только «СБЕР»; точечно добавляем «СБЕРБАНК», не возвращая общие слова
+    if "СБЕР" in keys and "СБЕРБАНК" not in keys:
+        keys.append("СБЕРБАНК")
+    return keys
+
+
+def _title_has_whole_key(title: str, keys: list[str]) -> bool:
+    """Алиас или тикер в заголовке: с коротким падежным окончанием для кириллических основ, иначе целым словом."""
+    text = (title or "").upper().replace("Ё", "Е")
+    words = set(re.findall(r"[A-ZА-Я0-9]+", text))
+    for key in keys:
+        if not key:
+            continue
+        if not re.fullmatch(r"[A-ZА-Я0-9]+", key):
+            parts = re.findall(r"[A-ZА-Я0-9]+", key)
+            if not parts:
+                continue
+            tail = r"[А-Я]{0,3}" if len(parts) > 1 and len(parts[-1]) >= 4 and re.fullmatch(r"[А-Я]+", parts[-1]) else ""
+            pat = r"(?<![A-ZА-Я0-9])" + r"[^A-ZА-Я0-9]+".join(re.escape(p) for p in parts) + tail + r"(?![A-ZА-Я0-9])"
+            if re.search(pat, text):
+                return True
+        elif len(key) >= 5 and re.fullmatch(r"[А-Я]+", key):
+            if any(w.startswith(key) and len(w) - len(key) <= 3 for w in words):
+                return True
+        elif key in words:
+            return True
+    return False
+
+
+def news_lines(item: dict[str, Any], now: datetime, db_path: Any = None, raw_path: Any = None) -> list[str]:
+    keys = _news_match_keys(item)
     if not keys:
         return []
+    path = Path(raw_path) if raw_path else db.raw_news_path()
+    if not path.exists():
+        return []
+    from weekly_review import EXCLUDED_RAW_SOURCES  # локально: без цикла импорта на уровне модуля
     ref_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     since_dt = ref_now - timedelta(days=FORMS_DAYS)
-    since = since_dt.isoformat()
-    with db.get_conn(db_path) as conn:
-        rows = conn.execute(
-            "SELECT id, source, title, who, event, published, created_at FROM news_forms "
-            "WHERE created_at >= ? OR (published IS NOT NULL AND published >= ?)",
-            (since, since[:10]),
-        ).fetchall()
+    since = since_dt.astimezone(timezone.utc).isoformat()
+    try:
+        with closing(sqlite3.connect(path, timeout=30.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='news_raw'"
+            ).fetchone()
+            if not has_tbl:
+                return []
+            # Грубый отбор: битый published не должен выпасть до отката на first_seen_at
+            rows = conn.execute(
+                "SELECT id, source, title, published, first_seen_at FROM news_raw "
+                "WHERE first_seen_at >= ? OR (published IS NOT NULL AND published != '' AND published >= ?)",
+                (since, since[:10]),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"[dossier] новости: {exc}")
+        return []
     candidates: list[tuple[datetime, int, Any]] = []
     for r in rows:
-        if (r["event"] or "") in _SKIP_FORM_EVENTS | _SKIP_EVENTS_EXTRA:
+        source = (r["source"] or "").strip()
+        if source in EXCLUDED_RAW_SOURCES:
             continue
-        who = f" {r['who'] or ''} ".upper().replace("Ё", "Е")
-        title_words = set(re.findall(r"[A-ZА-Я0-9]+", (r["title"] or "").upper().replace("Ё", "Е")))
-        # Эмитент анкеты — по началу слова («Сбербанк» для СБЕР); заголовок — только целым словом
-        # («СБЕР» не в «сбережениях», «ВУШ» не в «ловушка»)
-        if not (any(_mentions(k, who, set(re.findall(r"[A-ZА-Я0-9]+", who))) for k in keys)
-                or any(k in title_words for k in keys if " " not in k)):
+        title_raw = r["title"] or ""
+        if _ANALYST_FORECAST_RE.search(title_raw):
             continue
-        dt = _parse_iso_dt(r["published"]) or _parse_iso_dt(r["created_at"])
+        if not _title_has_whole_key(title_raw, keys):
+            continue
+        dt = _parse_iso_dt(r["published"]) or _parse_iso_dt(r["first_seen_at"])
         if dt is None or dt < since_dt or dt > ref_now + timedelta(days=1):
             continue
         candidates.append((dt, int(r["id"] or 0), r))
@@ -301,7 +351,7 @@ def news_lines(item: dict[str, Any], now: datetime, db_path: Any = None) -> list
         out.append(f"{event_day:%d.%m} {(r['title'] or '')[:90]}")
         if len(out) >= 3:
             break
-    return ["Новости (из анкет агента): " + "; ".join(out) + "."] if out else []
+    return ["Новости: " + "; ".join(out) + "."] if out else []
 
 
 def ideas_line(item: dict[str, Any], db_path: Any = None) -> str | None:
@@ -664,7 +714,7 @@ def build(item: dict[str, Any], *, parts: tuple[str, ...] = ALL_PARTS, db_path: 
         "girbo_wc": lambda: [girbo_wc_line(item, ref_day, raw_path, allow_net=allow_net)],
         "detective": lambda: [detective_line(item, ref_day)],
         "disclosures": lambda: disclosure_lines(item, now, raw_path, skip_msg, allow_net=allow_net),
-        "news": lambda: news_lines(item, now, db_path),
+        "news": lambda: news_lines(item, now, db_path, raw_path=raw_path),
         "ideas": lambda: [ideas_line(item, db_path)],
     }
     lines: list[str] = []
