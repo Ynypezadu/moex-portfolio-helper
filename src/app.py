@@ -1132,6 +1132,7 @@ def _task_failures_view(task_runs: dict[str, Any] | None = None) -> list[dict[st
         "agent_chain_startup": "Анализ при запуске",
         "daily_agent_run": "Плановый анализ",
         "daily_backup": "Резервная копия",
+        "moex_dailytable_refresh": "Календарь торгов Мосбиржи",
         "daily_ratings": "Рейтинги",
     }
     out = []
@@ -1771,6 +1772,39 @@ scheduler.add_job(
     misfire_grace_time=300,
     coalesce=True,
 )
+def _moex_dailytable_job() -> dict[str, str]:
+    """Тихое обновление календаря торгов MOEX (dailytable); внутри сам держит TTL 7 дней."""
+    import market_history
+    res = market_history.refresh_dailytable()
+    if res is None:
+        print("[moex_dailytable] fallback")
+        return {
+            "task_status": "error",
+            "task_detail": "Не удалось обновить календарь MOEX (действуют ручные списки)",
+        }
+    payload = db.get_state(market_history.DAILYTABLE_KEY)
+    fetched = market_history._fetched_at(payload) if isinstance(payload, dict) else None
+    if fetched is None or datetime.now(timezone.utc) - fetched >= market_history.DAILYTABLE_TTL:
+        print("[moex_dailytable] stale")
+        return {
+            "task_status": "error",
+            "task_detail": "Календарь MOEX не обновился (используется прошлый кэш)",
+        }
+    print(f"[moex_dailytable] days={len(res)}")
+    return {"task_status": "ok"}
+
+
+# 03:15 ЕКБ, до daily_backup (03:30): TTL 7 дней внутри refresh_dailytable —
+# ближайшая ночь до открытия, шесть дней кэша без сети, повтор на следующую ночь при сбое.
+scheduler.add_job(
+    _moex_dailytable_job,
+    trigger=CronTrigger(hour="3", minute="15", timezone="Asia/Yekaterinburg"),
+    id="moex_dailytable_refresh",
+    replace_existing=True,
+    misfire_grace_time=6 * 3600,
+    coalesce=True,
+    max_instances=1,
+)
 scheduler.add_job(
     _backup_db_job,
     trigger=CronTrigger(hour="3", minute="30", timezone="Asia/Yekaterinburg"),
@@ -2003,6 +2037,7 @@ for _job in scheduler.get_jobs():
 # J05: политика догоняющего запуска после простоя (только безопасные задачи без новых LLM-вызовов;
 # пропущенные вне окна или торговые/LLM слоты отдельно фиксируются как missed в task_runs и task_log).
 DOWNTIME_RECOVERY_POLICY: dict[str, dict[str, Any]] = {
+    "moex_dailytable_refresh": {"window": timedelta(hours=12), "catchup": True, "fn": lambda: _moex_dailytable_job()},
     "daily_backup": {"window": timedelta(hours=20), "catchup": True, "fn": lambda: _backup_db_job()},
     "restore_check": {"window": timedelta(hours=72), "catchup": True, "fn": lambda: _restore_check_job()},
     "exchange_flags": {"window": timedelta(hours=12), "catchup": True, "fn": lambda: _exchange_flags_job()},
